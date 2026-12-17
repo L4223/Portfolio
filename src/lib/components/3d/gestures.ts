@@ -252,15 +252,14 @@ const build = (kind: GestureKind, elevation: number): { spec: Spec; extra?: Extr
 			// excited jump: a deep squat with the arms swinging back, an
 			// explosive push-off with the arms flung up, a real ballistic flight
 			// (fast up, floating at the top, fast down) with a little tuck of
-			// the legs, a soft landing that absorbs into the knees, and a
-			// smaller rebound bounce
+			// the legs, and one soft landing that absorbs into the knees
 			const arm: ArmTracks = {
 				// swing back while squatting, fling forward-up on take-off,
 				// drift down in the air, follow through past rest on landing
-				sx: [[0, 0.03], [0.26, 0.62], [0.38, -1.25], [0.5, -1.45], [0.7, -0.7], [0.86, 0.3], [1.0, -0.25], [1.14, 0.18], [1.32, -0.05], [1.55, 0.03]],
-				sz: [[0, 0.15], [0.26, 0.1], [0.4, 0.3], [0.58, 0.34], [0.86, 0.2], [1.14, 0.24], [1.55, 0.15]],
-				ex: [[0, -0.16], [0.26, -0.12], [0.4, -0.75], [0.56, -0.45], [0.78, -0.9], [0.9, -0.35], [1.16, -0.55], [1.55, -0.16]],
-				wz: [[0, 0], [0.3, 0.25], [0.46, -0.2], [0.82, 0.25], [1.0, -0.1], [1.55, 0]]
+				sx: [[0, 0.03], [0.26, 0.62], [0.38, -1.25], [0.5, -1.45], [0.7, -0.7], [0.88, 0.25], [1.1, -0.1], [1.32, 0.06], [1.55, 0.03]],
+				sz: [[0, 0.15], [0.26, 0.1], [0.4, 0.3], [0.58, 0.34], [0.88, 0.18], [1.55, 0.15]],
+				ex: [[0, -0.16], [0.26, -0.12], [0.4, -0.75], [0.56, -0.45], [0.78, -0.9], [0.92, -0.35], [1.2, -0.25], [1.55, -0.16]],
+				wz: [[0, 0], [0.3, 0.25], [0.46, -0.2], [0.84, 0.25], [1.1, -0.06], [1.55, 0]]
 			};
 			return {
 				spec: {
@@ -270,11 +269,11 @@ const build = (kind: GestureKind, elevation: number): { spec: Spec; extra?: Extr
 					body: {
 						// squat, extend on push-off, tuck a bit in the air, extend
 						// for the landing, absorb, rebound, settle
-						kn: [[0, 0], [0.27, 0.5], [0.37, 0], [0.5, 0.2], [0.66, 0.02], [0.72, 0], [0.84, 0.42], [0.98, 0.04], [1.03, 0], [1.13, 0.16], [1.3, 0], [1.55, 0]],
+						kn: [[0, 0], [0.27, 0.5], [0.37, 0], [0.5, 0.2], [0.66, 0.02], [0.72, 0], [0.86, 0.42], [1.25, 0], [1.55, 0]],
 						// chest folds over the knees in the squat and the landing
-						tx: [[0, 0], [0.27, 0.2], [0.38, -0.08], [0.56, -0.03], [0.72, 0.02], [0.86, 0.16], [1.02, -0.04], [1.15, 0.05], [1.55, 0]],
+						tx: [[0, 0], [0.27, 0.2], [0.38, -0.08], [0.56, -0.03], [0.72, 0.02], [0.88, 0.16], [1.25, 0], [1.55, 0]],
 						// head counters the body (looks up on the way up)
-						hx: [[0, 0], [0.27, -0.1], [0.42, -0.12], [0.6, 0.04], [0.88, 0.1], [1.05, -0.04], [1.55, 0]],
+						hx: [[0, 0], [0.27, -0.1], [0.42, -0.12], [0.6, 0.04], [0.9, 0.1], [1.3, 0], [1.55, 0]],
 						tz: [[0, 0], [0.5, 0.03], [0.9, -0.02], [1.55, 0]]
 					}
 				},
@@ -286,7 +285,7 @@ const build = (kind: GestureKind, elevation: number): { spec: Spec; extra?: Extr
 						const u = (t - from) / (to - from);
 						return 4 * height * u * (1 - u);
 					};
-					o.body.fy += flight(0.36, 0.73, 0.26) + flight(1.02, 1.15, 0.045);
+					o.body.fy += flight(0.36, 0.73, 0.26);
 				}
 			};
 		}
