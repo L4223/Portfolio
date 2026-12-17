@@ -11,6 +11,8 @@
         import { href } from '$lib/utils';
         import { mode } from 'mode-watcher';
         import { Canvas } from '@threlte/core';
+        import { onNavigate } from '$app/navigation';
+        import { companionWillShow } from '$lib/components/3d/companion';
         import { WebGLRenderer } from 'three';
 
         // opaque canvas: the backdrop is drawn in WebGL in the page colour, so
@@ -26,6 +28,15 @@
         let home: HTMLElement | undefined = $state();
         let walk = $state(false);
         let text: HTMLElement | undefined = $state();
+        let figure: { exit: () => Promise<void> } | undefined = $state();
+
+        // leaving for another page: he walks out to the right, and the small
+        // companion there walks in from the right
+        onNavigate((navigation) => {
+                if (!walk || !figure || !navigation.to || navigation.to.route.id === '/') return;
+                if (!companionWillShow()) return;
+                return figure.exit();
+        });
         onMount(() => {
                 const query = window.matchMedia(
                         '(min-width: 1024px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)'
@@ -111,7 +122,7 @@
 					aria-label={translate(avatarLabel, $language)}
 				>
 					<Canvas {createRenderer}>
-						<BlurredAvatar {home} {walk} avoid={text} />
+						<BlurredAvatar bind:this={figure} {home} {walk} avoid={text} />
 					</Canvas>
 				</div>
 			</div>

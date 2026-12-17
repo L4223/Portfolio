@@ -6,6 +6,7 @@
 	import { translate, type LocalizedString } from '$lib/i18n';
 	import { language } from '$lib/stores/language';
 	import BlurredAvatar from './BlurredAvatar.svelte';
+	import { COMPANION_QUERY, COMPANION_STORAGE_KEY as STORAGE_KEY } from './companion';
 
 	/**
 	 * Small version of the hero figure that keeps the visitor company on every
@@ -15,7 +16,6 @@
 	 * Only on wide screens with a mouse; it can be put away.
 	 */
 
-	const STORAGE_KEY = 'avatar-companion-hidden';
 
 	// transparent canvas, so the page shows through around him
 	const createRenderer = (canvas: HTMLCanvasElement) =>
@@ -23,6 +23,7 @@
 
 	let fits = $state(false);
 	let hidden = $state(false);
+	let spot: HTMLElement | undefined = $state();
 
 	onMount(() => {
 		try {
@@ -30,7 +31,7 @@
 		} catch {
 			// storage blocked: just show him
 		}
-		const query = window.matchMedia('(min-width: 1280px) and (hover: hover) and (pointer: fine)');
+		const query = window.matchMedia(COMPANION_QUERY);
 		const update = () => (fits = query.matches);
 		update();
 		query.addEventListener('change', update);
@@ -69,15 +70,15 @@
 			<span aria-hidden="true">👋</span>
 		</button>
 	{:else}
-		<div class="companion">
-			<!-- the canvas is wider than him (room for gestures) but lets clicks
-			     through; only the hit box over his body takes the pointer -->
-			<div class="companion-stage" data-avatar-stage role="img" aria-label={translate(labels.figure, $language)}>
+		<!-- the canvas is much larger than him (room to walk in and for the arms),
+		     but lets clicks through; only his spot takes the pointer -->
+		<div class="companion" data-avatar-stage>
+			<div class="companion-spot" bind:this={spot} role="img" aria-label={translate(labels.figure, $language)}></div>
+			{#if spot}
 				<Canvas {createRenderer}>
-					<BlurredAvatar variant="companion" routeKey={$page.url.pathname} />
+					<BlurredAvatar variant="companion" home={spot} routeKey={$page.url.pathname} />
 				</Canvas>
-				<div class="companion-hit"></div>
-			</div>
+			{/if}
 			<button
 				class="companion-hide"
 				onclick={() => setHidden(true)}
@@ -96,33 +97,23 @@
 		right: 0;
 		bottom: 0;
 		z-index: 30;
-		/* the stage is 22px wider and runs off the right edge (clipped), so he
-		   stands close to the edge without the page getting wider */
-		width: 154px;
-		height: 270px;
-		overflow: hidden;
+		width: 300px;
+		height: 330px;
 		pointer-events: none;
-		animation: companion-in 0.8s ease-out both;
 	}
 
-	.companion-stage {
-		position: relative;
-		width: 176px;
-		height: 100%;
-	}
-
-	.companion-hit {
+	/* where he stands: 116 x 270 at the right edge */
+	.companion-spot {
 		position: absolute;
-		left: 50%;
-		top: 22%;
+		right: 8px;
 		bottom: 0;
-		width: 60px;
-		transform: translateX(-50%);
+		width: 116px;
+		height: 270px;
 		pointer-events: auto;
 		cursor: grab;
 	}
 
-	.companion-hit:active {
+	.companion-spot:active {
 		cursor: grabbing;
 	}
 
@@ -140,7 +131,7 @@
 
 	.companion-hide {
 		pointer-events: auto;
-		right: 30px;
+		right: 18px;
 		bottom: 246px;
 		width: 22px;
 		height: 22px;
@@ -149,7 +140,7 @@
 		opacity: 0;
 	}
 
-	.companion:has(.companion-hit:hover) .companion-hide,
+	.companion:has(.companion-spot:hover) .companion-hide,
 	.companion-hide:hover,
 	.companion-hide:focus-visible {
 		opacity: 1;
@@ -168,18 +159,5 @@
 	.companion-restore:hover,
 	.companion-restore:focus-visible {
 		opacity: 1;
-	}
-
-	@keyframes companion-in {
-		from {
-			opacity: 0;
-			transform: translateY(12px);
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.companion {
-			animation: none;
-		}
 	}
 </style>
