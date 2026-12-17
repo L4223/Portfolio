@@ -52,7 +52,7 @@
 	const DWELL = 0.45; // ...and only once it stayed there for this long (seconds)
 	const EDGE_MARGIN = 0.5; // keep the (blurred) figure inside the canvas
 	const BODY_HALF_WIDTH = 0.4; // used to keep him clear of the text
-	const Z_NEAR = 1.0; // closest to the camera
+	const Z_NEAR = 0; // never closer to the camera than his home spot
 	const Z_FAR = -2.6; // furthest away
 	const DEPTH_PER_UNIT = 1.4; // pointer height above his centre -> distance back
 	const MAX_SPEED = 1.25; // units per second
