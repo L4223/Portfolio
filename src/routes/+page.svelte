@@ -18,6 +18,22 @@
         const createRenderer = (canvas: HTMLCanvasElement) =>
                 new WebGLRenderer({ canvas, alpha: false, antialias: true });
         import BlurredAvatar from '$lib/components/3d/BlurredAvatar.svelte';
+        import { onMount } from 'svelte';
+
+        // On large screens with a mouse the figure walks after the pointer: the
+        // canvas then spans the whole hero (behind the text) and `home` marks the
+        // spot where he stands when he is not walking.
+        let home: HTMLElement | undefined = $state();
+        let walk = $state(false);
+        onMount(() => {
+                const query = window.matchMedia(
+                        '(min-width: 1024px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)'
+                );
+                const update = () => (walk = query.matches);
+                update();
+                query.addEventListener('change', update);
+                return () => query.removeEventListener('change', update);
+        });
 
         const greeting: LocalizedString = { de: 'Moin, ich bin Lasse!', en: "Hi, I'm Lasse!" };
         const role: LocalizedString = {
@@ -28,15 +44,15 @@
         const ctaResume: LocalizedString = { de: 'Lebenslauf', en: 'Resume' };
 
         const avatarLabel: LocalizedString = {
-                de: '3D-Figur von Lasse, weichgezeichnet. Zum Drehen ziehen.',
-                en: '3D figure of Lasse, blurred. Drag to turn.'
+                de: '3D-Figur von Lasse, weichgezeichnet. Läuft dem Mauszeiger hinterher, zum Drehen ziehen.',
+                en: '3D figure of Lasse, blurred. Walks after the mouse pointer, drag to turn.'
         };
 </script>
 
 <Title title={$HomeData.title} />
 <div class="flex w-full max-w-[1280px] flex-1 flex-col justify-center self-center">
         <div
-                class="flex flex-1 flex-col items-center justify-center gap-6 px-4 sm:px-8 lg:flex-row lg:justify-center lg:gap-0 lg:pl-6 xl:pl-10"
+                class="hero relative flex flex-1 flex-col items-center justify-center gap-6 px-4 sm:px-8 lg:flex-row lg:justify-center lg:gap-0 lg:pl-6 xl:pl-10"
 	>
                 <div
                         class="content-container flex min-w-0 flex-col items-center justify-center gap-4 text-center lg:items-start lg:text-left"
@@ -84,10 +100,17 @@
 				<CarouselPrevious />
 			</Carousel> -->
 
-			<div class="avatar" role="img" aria-label={translate(avatarLabel, $language)}>
-				<Canvas {createRenderer}>
-					<BlurredAvatar />
-				</Canvas>
+			<div class="avatar" bind:this={home}>
+				<div
+					class="avatar-stage"
+					class:walk
+					role="img"
+					aria-label={translate(avatarLabel, $language)}
+				>
+					<Canvas {createRenderer}>
+						<BlurredAvatar {home} {walk} />
+					</Canvas>
+				</div>
 			</div>
 		</div>
 	</div>
@@ -100,9 +123,23 @@
 	.avatar {
 		width: min(252px, 70vw);
 		height: min(560px, 52vh);
+	}
+
+	.avatar-stage {
+		width: 100%;
+		height: 100%;
 		cursor: grab;
 		touch-action: pan-y;
 		animation: avatar-in 1.2s ease-out both;
+	}
+
+	/* walking: the canvas covers the whole hero behind the text, the .avatar
+	   box only keeps its place in the layout as the figure's home spot */
+	.avatar-stage.walk {
+		position: absolute;
+		inset: 0;
+		z-index: 0;
+		cursor: default;
 	}
 
 	@media (min-width: 1280px) {
@@ -111,7 +148,7 @@
 		}
 	}
 
-	.avatar:active {
+	.avatar-stage:active {
 		cursor: grabbing;
 	}
 
@@ -122,7 +159,7 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.avatar {
+		.avatar-stage {
 			animation: none;
 		}
 	}
