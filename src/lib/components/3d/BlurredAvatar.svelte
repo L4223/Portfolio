@@ -5,9 +5,10 @@
 	import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 	import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 	import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-	import { NoToneMapping, PerspectiveCamera } from 'three';
+	import { CircleGeometry, Mesh, MeshBasicMaterial, NoToneMapping, PerspectiveCamera } from 'three';
 	import { buildAvatar } from './avatar';
 	import { createBlurPasses } from './blur-pass';
+	import { bob, legPose } from './gait';
 
 	type Props = {
 		/**
@@ -31,12 +32,17 @@
 	const CAMERA_Z = 5.35;
 	const REF_VIEW_HEIGHT = 2 * CAMERA_Z * Math.tan((24 / 2) * (Math.PI / 180));
 
-	// walking, in world units (the figure is 1.86 tall)
-	const START_DISTANCE = 1.2; // the pointer must be this far away before he sets off
-	const STOP_DISTANCE = 0.75; // ...and he stops this far from it
+	// walking, in world units (the figure is 1.86 tall). He walks on a floor
+	// plane: x = left/right, z = towards the camera (+) or away from it (-).
+	const START_DISTANCE = 1.15; // the target must be this far away before he sets off
+	const STOP_DISTANCE = 0.7; // ...and he stops this far from it
 	const EDGE_MARGIN = 0.5; // keep the (blurred) figure inside the canvas
-	const MAX_SPEED = 1.3; // units per second
-	const STRIDE = 1.05; // distance covered by one full step cycle (two steps)
+	const Z_NEAR = 1.0; // closest to the camera
+	const Z_FAR = -2.6; // furthest away
+	const DEPTH_PER_UNIT = 1.4; // pointer height above his centre -> distance back
+	const MAX_SPEED = 1.25; // units per second
+	const STRIDE = 1.3; // distance covered by one full gait cycle (two steps)
+	const TURN_SPEED = 3.2; // max. turning speed, rad/s
 	const RETURN_AFTER = 8; // seconds without pointer movement -> walk back home
 
 	let isLight = $derived($mode === 'light');
@@ -88,7 +94,7 @@
 		typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 	// --- screen <-> world mapping, refreshed every frame from the layout
-	const view = { pxPerUnit: 1, homeX: 0, homeY: 0, minX: -1, maxX: 1 };
+	const view = { pxPerUnit: 1, homeX: 0, homeY: 0, camX: 0, minX: -1, maxX: 1 };
 
 	const updateView = () => {
 		const canvasRect = renderer.domElement.getBoundingClientRect();
@@ -110,8 +116,9 @@
 				cam.fov = fov;
 				cam.updateProjectionMatrix();
 			}
+			view.camX = (canvasRect.left + canvasRect.width / 2 - view.homeX) / ppu;
 			cam.position.set(
-				(canvasRect.left + canvasRect.width / 2 - view.homeX) / ppu,
+				view.camX,
 				(view.homeY - (canvasRect.top + canvasRect.height / 2)) / ppu,
 				CAMERA_Z
 			);
@@ -156,14 +163,14 @@
 
 	// --- motion state
 	let time = 0;
-	let x = 0; // figure position (world x)
-	let velocity = 0;
+	const pos = { x: 0, z: 0 };
+	let speed = 0;
 	let walking = false;
 	let goingHome = false;
 	let amount = 0; // 0 = standing, 1 = full walk
-	let phase = 0;
-	let direction = 1;
-	let yaw = 0;
+	let cycle = 0; // gait cycle position, 1 = two steps
+	let yaw = 0; // 0 = facing the camera
+	let turnRate = 0;
 
 	const rest = avatar.arms.map((arm) => ({
 		shoulderX: arm.shoulder.rotation.x,
@@ -171,9 +178,25 @@
 		elbowX: arm.elbow.rotation.x
 	}));
 
+	// soft contact shadow under the feet, so moving in depth reads as such
+	const shadowMaterial = new MeshBasicMaterial({ color: '#000000', transparent: true, opacity: 0.16, depthWrite: false });
+	const shadowGeometry = new CircleGeometry(0.34, 32);
+	onDestroy(() => {
+		shadowMaterial.dispose();
+		shadowGeometry.dispose();
+	});
+	const shadow = new Mesh(shadowGeometry, shadowMaterial);
+	shadow.rotation.x = -Math.PI / 2;
+	shadow.scale.set(1, 0.75, 1);
+	shadow.position.y = avatar.figure.position.y + 0.005;
+
 	const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 	const damp = (current: number, target: number, rate: number, delta: number) =>
 		current + (target - current) * (1 - Math.exp(-rate * delta));
+	/** shortest signed angle from a to b */
+	const angleTo = (a: number, b: number) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
+	/** perspective: world x at depth z that appears where x0 appears at depth 0 */
+	const atDepth = (x0: number, z: number) => view.camX + (x0 - view.camX) * ((CAMERA_Z - z) / CAMERA_Z);
 
 	useTask((delta) => {
 		delta = Math.min(delta, 0.05);
@@ -182,92 +205,126 @@
 		updateView();
 		const motion = reducedMotion ? 0 : 1;
 
-		const pointerX =
-			pointerClientX === null ? null : (pointerClientX - view.homeX) / view.pxPerUnit;
+		// pointer on the screen plane through his home spot (world units)
+		const pointerX = pointerClientX === null ? null : (pointerClientX - view.homeX) / view.pxPerUnit;
 		const pointerY = (view.homeY - pointerClientY) / view.pxPerUnit;
 
-		// --- decide where to go
-		let goal = x;
+		// --- where to go: pointer height chooses the depth (higher = further back),
+		// pointer x is projected to that depth
+		let goal = { x: pos.x, z: pos.z };
+		let distance = 0;
 		if (walk && !reducedMotion) {
+			let target: { x: number; z: number } | null = null;
 			if (pointerX !== null && idleTime < RETURN_AFTER) {
+				const z = clamp(-pointerY * DEPTH_PER_UNIT, Z_FAR, Z_NEAR);
+				target = { x: atDepth(pointerX, z), z };
 				goingHome = false;
-				const away = pointerX - x;
-				if (!walking && Math.abs(away) > START_DISTANCE) walking = true;
-				if (walking) goal = pointerX - Math.sign(away) * STOP_DISTANCE;
-			} else if (Math.abs(x) > 0.05) {
-				// nobody around: stroll back to the home spot
+			} else if (Math.hypot(pos.x, pos.z) > 0.05) {
+				target = { x: 0, z: 0 }; // nobody around: stroll back home
 				goingHome = true;
-				walking = true;
-				goal = 0;
 			}
-			goal = clamp(goal, Math.min(0, view.minX), Math.max(0, view.maxX));
-			if (walking && Math.abs(goal - x) < 0.03) {
+			if (target) {
+				const dx = target.x - pos.x;
+				const dz = target.z - pos.z;
+				const away = Math.hypot(dx, dz);
+				if (!walking && (goingHome || away > START_DISTANCE)) walking = true;
+				if (walking) {
+					const keep = goingHome ? 0 : Math.min(STOP_DISTANCE, away);
+					goal = { x: target.x - (dx / (away || 1)) * keep, z: target.z - (dz / (away || 1)) * keep };
+				}
+			}
+			// stay inside the visible floor
+			goal.z = clamp(goal.z, Z_FAR, Z_NEAR);
+			goal.x = clamp(goal.x, Math.min(0, atDepth(view.minX, goal.z)), Math.max(0, atDepth(view.maxX, goal.z)));
+			distance = Math.hypot(goal.x - pos.x, goal.z - pos.z);
+			if (walking && distance < 0.04 && speed < 0.15) {
 				walking = false;
 				goingHome = false;
 			}
 		} else {
 			walking = false;
-			x = damp(x, 0, 4, delta);
+			pos.x = damp(pos.x, 0, 4, delta);
+			pos.z = damp(pos.z, 0, 4, delta);
 		}
 
-		// --- move: ease in, ease out on arrival
-		const top = goingHome ? MAX_SPEED * 0.7 : MAX_SPEED;
-		const wanted = walking ? Math.sign(goal - x) * Math.min(top, Math.abs(goal - x) * 2.2) : 0;
-		velocity = damp(velocity, wanted, 5, delta);
-		x += velocity * delta;
-		avatar.root.position.x = x;
-
-		const speed = Math.abs(velocity);
-		if (speed > 0.05) direction = Math.sign(velocity);
-		amount = damp(amount, clamp(speed / (MAX_SPEED * 0.6), 0, 1), 8, delta);
-		phase += (speed / STRIDE) * Math.PI * 2 * delta;
-
-		// --- face the walking direction, otherwise the front (plus drag spin)
+		// --- steering: turn towards the goal at a limited rate and walk along the
+		// heading, slowing down in sharp turns, so he walks in curves
 		if (walking) spin = damp(spin, 0, 3, delta);
-		const turn = clamp(amount * 1.6, 0, 1);
-		const targetYaw = (1 - turn) * spin + turn * direction * (Math.PI / 2) * 0.92;
-		yaw = damp(yaw, targetYaw, 7, delta);
-		avatar.root.rotation.y = yaw;
-
-		// --- legs: the hip swings, the knee bends during the swing, the foot stays flat
-		for (const leg of avatar.legs) {
-			const p = phase + (leg.side > 0 ? 0 : Math.PI);
-			const hip = -Math.sin(p) * 0.42 * amount;
-			const knee = (Math.max(0, Math.cos(p)) * 0.75 + 0.05) * amount;
-			leg.hip.rotation.x = hip;
-			leg.knee.rotation.x = knee;
-			leg.ankle.rotation.x = -(hip + knee) * 0.55;
+		let wantedYaw: number;
+		if (walking && distance > 0.02) {
+			wantedYaw = Math.atan2(goal.x - pos.x, goal.z - pos.z);
+		} else {
+			// standing: face the camera, turned a little towards the pointer
+			const towards = pointerX === null ? 0 : Math.atan2(atDepth(pointerX, pos.z) - pos.x, CAMERA_Z - pos.z);
+			wantedYaw = spin + clamp(towards * 0.35, -0.35, 0.35);
 		}
+		const off = angleTo(yaw, wantedYaw);
+		turnRate = damp(turnRate, clamp(off * 5, -TURN_SPEED, TURN_SPEED), 9, delta);
+		yaw += turnRate * delta;
 
-		// --- body: bob twice per cycle, lean a little into the walk
+		const top = goingHome ? MAX_SPEED * 0.7 : MAX_SPEED;
+		const align = Math.max(0, Math.cos(off)) ** 2;
+		const wantedSpeed = walking ? Math.min(top, distance * 2) * align : 0;
+		speed = damp(speed, wantedSpeed, wantedSpeed > speed ? 3 : 5, delta);
+		pos.x += Math.sin(yaw) * speed * delta;
+		pos.z += Math.cos(yaw) * speed * delta;
+		avatar.root.position.set(pos.x, 0, pos.z);
+		avatar.root.rotation.y = yaw;
+		shadow.position.x = pos.x;
+		shadow.position.z = pos.z;
+
+		// gait: walking speed, plus little steps when turning on the spot
+		const stepping = clamp(Math.abs(turnRate) * 0.12, 0, 0.3) * motion;
+		amount = damp(amount, Math.max(clamp(speed / (MAX_SPEED * 0.55), 0, 1), stepping), 7, delta);
+		cycle += (speed / STRIDE + Math.abs(turnRate) * 0.12) * delta;
+
+		// --- legs from the gait curves (right leg half a cycle ahead)
+		const poses = avatar.legs.map((leg) => {
+			const pose = legPose(cycle + (leg.side > 0 ? 0 : 0.5));
+			leg.hip.rotation.x = -pose.hip * amount;
+			leg.knee.rotation.x = pose.knee * amount;
+			leg.ankle.rotation.x = -pose.ankle * amount;
+			return pose;
+		});
+
+		// --- body: pelvis bobs and rotates with the legs, shoulders counter-rotate,
+		// lean into the walk and into turns
 		const breath = Math.sin(time * 1.5) * motion * (1 - amount);
-		avatar.figure.position.y = baseFigureY - Math.abs(Math.cos(phase)) * 0.022 * amount;
+		const pelvisTwist = Math.sin(cycle * Math.PI * 2) * 0.07 * amount;
+		avatar.figure.position.y = baseFigureY + bob(cycle) * 0.016 * amount - 0.012 * amount;
+		avatar.figure.position.x = Math.sin(cycle * Math.PI * 2) * 0.012 * amount;
+		avatar.figure.rotation.y = pelvisTwist;
+		avatar.figure.rotation.z = clamp(-turnRate * speed * 0.05, -0.12, 0.12);
 		avatar.torso.scale.set(1 + breath * 0.008, 1 + breath * 0.01, 1 + breath * 0.012);
-		avatar.torso.rotation.x = 0.05 * amount;
-		avatar.torso.rotation.z = Math.sin(phase) * 0.025 * amount;
+		avatar.torso.rotation.x = 0.06 * amount + bob(cycle) * 0.01 * amount;
+		avatar.torso.rotation.z = Math.sin(cycle * Math.PI * 2) * 0.02 * amount;
 		avatar.root.rotation.z = Math.sin(time * 0.6) * 0.015 * motion * (1 - amount);
 
-		// --- arms swing against the legs; idle drift when standing
+		// --- arms swing against the leg of the same side, elbows bend more in front
 		avatar.arms.forEach((arm, i) => {
 			const idle = time * 1.5 + i * 0.9;
 			const still = motion * (1 - amount);
-			const swing = Math.sin(phase + (arm.side > 0 ? 0 : Math.PI)) * 0.38 * amount;
+			const sameLeg = poses[avatar.legs.findIndex((leg) => leg.side === arm.side)];
+			const swing = (sameLeg.hip - 0.14) * 0.75 * amount; // leg forward -> arm back
+			const forward = Math.max(0, -swing);
 			arm.shoulder.rotation.x = rest[i].shoulderX + Math.sin(idle) * 0.04 * still + swing;
-			arm.shoulder.rotation.z = rest[i].shoulderZ + Math.sin(idle * 0.7) * 0.03 * still;
-			arm.elbow.rotation.x = rest[i].elbowX + Math.sin(idle + 0.5) * 0.05 * still - 0.25 * amount;
+			arm.shoulder.rotation.z = rest[i].shoulderZ + Math.sin(idle * 0.7) * 0.03 * still + arm.side * 0.04 * amount;
+			arm.elbow.rotation.x =
+				rest[i].elbowX + Math.sin(idle + 0.5) * 0.05 * still - (0.2 + forward * 1.1) * amount;
 		});
 
 		// --- look at the pointer: the head turns most, the upper body follows a bit
-		let lookYaw = 0;
+		let lookYaw = -pelvisTwist;
 		let lookPitch = 0;
 		if (pointerX !== null) {
-			const worldAngle = Math.atan2(pointerX - x, 3);
-			lookYaw = clamp(worldAngle * 1.4 - yaw, -0.65, 0.65) * (1 - amount * 0.6);
-			lookPitch = clamp(-(pointerY - 0.55) * 0.18, -0.3, 0.3);
+			const worldAngle = Math.atan2(atDepth(pointerX, pos.z) - pos.x, CAMERA_Z - pos.z);
+			const towards = angleTo(yaw, worldAngle * 1.4);
+			lookYaw = clamp(towards, -0.7, 0.7) * (1 - amount * 0.55) - pelvisTwist;
+			lookPitch = clamp(-(pointerY - 0.55) * 0.18, -0.3, 0.3) * (1 - amount * 0.5);
 		}
 		avatar.head.rotation.y = damp(avatar.head.rotation.y, lookYaw, 3.5, delta);
-		avatar.head.rotation.x = damp(avatar.head.rotation.x, lookPitch, 3.5, delta);
-		avatar.torso.rotation.y = damp(avatar.torso.rotation.y, lookYaw * 0.25, 3.5, delta);
+		avatar.head.rotation.x = damp(avatar.head.rotation.x, lookPitch - bob(cycle) * 0.012 * amount, 3.5, delta);
+		avatar.torso.rotation.y = damp(avatar.torso.rotation.y, lookYaw * 0.25 - pelvisTwist * 1.6, 3.5, delta);
 	});
 </script>
 
@@ -282,3 +339,5 @@
 <T.DirectionalLight position={[1, 2.5, -4]} intensity={0.5} color="#ffffff" />
 
 <T is={avatar.root} />
+
+<T is={shadow} visible={isLight} />
