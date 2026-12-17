@@ -6,6 +6,7 @@
 	import { translate, type LocalizedString } from '$lib/i18n';
 	import { language } from '$lib/stores/language';
 	import BlurredAvatar from './BlurredAvatar.svelte';
+	import { avatarReady } from './avatar-gltf';
 	import { COMPANION_QUERY, COMPANION_STORAGE_KEY as STORAGE_KEY } from './companion';
 
 	/**
@@ -49,8 +50,8 @@
 
 	const labels: Record<string, LocalizedString> = {
 		figure: {
-			de: 'Lasse als kleine 3D-Figur. Anklicken zum Winken, ziehen zum Drehen.',
-			en: 'Lasse as a small 3D figure. Click to wave, drag to turn.'
+			de: 'Lasse als kleine 3D-Figur. Anklicken zum Winken, ziehen zum Drehen. 3D-Modell „Dude“ von Egunoff, CC BY 4.0.',
+			en: 'Lasse as a small 3D figure. Click to wave, drag to turn. 3D model "Dude" by Egunoff, CC BY 4.0.'
 		},
 		hide: { de: 'Figur ausblenden', en: 'Hide figure' },
 		show: { de: 'Figur einblenden', en: 'Show figure' }
@@ -73,10 +74,18 @@
 		<!-- the canvas is much larger than him (room to walk in and for the arms),
 		     but lets clicks through; only his spot takes the pointer -->
 		<div class="companion" data-avatar-stage>
-			<div class="companion-spot" bind:this={spot} role="img" aria-label={translate(labels.figure, $language)}></div>
+			<div
+				class="companion-spot"
+				bind:this={spot}
+				role="img"
+				aria-label={translate(labels.figure, $language)}
+				title={translate(labels.figure, $language)}
+			></div>
 			{#if spot}
 				<Canvas {createRenderer}>
-					<BlurredAvatar variant="companion" home={spot} routeKey={$page.url.pathname} />
+					{#await avatarReady then}
+						<BlurredAvatar variant="companion" home={spot} routeKey={$page.url.pathname} />
+					{/await}
 				</Canvas>
 			{/if}
 			<button

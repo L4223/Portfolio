@@ -36,6 +36,8 @@ export type Avatar = {
 	arms: Array<{ shoulder: Joint; elbow: Joint; wrist: Joint; side: number }>;
 	legs: Array<Leg>;
 	height: number;
+	/** rigs that drive another skeleton: copy the pose over (call once per frame) */
+	update?: () => void;
 };
 
 const C = {

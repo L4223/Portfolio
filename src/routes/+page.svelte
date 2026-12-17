@@ -13,6 +13,7 @@
         import { Canvas } from '@threlte/core';
         import { onNavigate } from '$app/navigation';
         import { companionWillShow } from '$lib/components/3d/companion';
+        import { avatarReady } from '$lib/components/3d/avatar-gltf';
         import { WebGLRenderer } from 'three';
 
         // opaque canvas: the backdrop is drawn in WebGL in the page colour, so
@@ -123,15 +124,42 @@
 					aria-label={translate(avatarLabel, $language)}
 				>
 					<Canvas {createRenderer}>
-						<BlurredAvatar bind:this={figure} {home} {walk} avoid={text} />
+						{#await avatarReady then}
+							<BlurredAvatar bind:this={figure} {home} {walk} avoid={text} />
+						{/await}
 					</Canvas>
 				</div>
 			</div>
+			<!-- licence credit for the 3D model (CC BY 4.0) -->
+			<a
+				class="model-credit"
+				href="https://sketchfab.com/3d-models/dude-lod-man-character-4ab926f1e07b487dae52eab0e167941e"
+				target="_blank"
+				rel="noopener noreferrer"
+			>
+				3D-Modell „Dude“ von Egunoff, CC BY 4.0
+			</a>
 		</div>
 	</div>
 </div>
 
 <style>
+	.model-credit {
+		position: absolute;
+		right: 12px;
+		bottom: 8px;
+		z-index: 1;
+		font-size: 11px;
+		color: hsl(var(--muted-foreground));
+		opacity: 0.7;
+	}
+
+	.model-credit:hover,
+	.model-credit:focus-visible {
+		opacity: 1;
+		text-decoration: underline;
+	}
+
 	/* Real-time 3D figure, blurred in WebGL like an out-of-focus photo (see
 	   BlurredAvatar.svelte). The camera leaves a wide margin around the figure
 	   so the blur fades out completely instead of being cut at the edges. */

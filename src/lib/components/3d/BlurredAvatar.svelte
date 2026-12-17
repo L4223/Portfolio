@@ -6,7 +6,7 @@
 	import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 	import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 	import { CircleGeometry, Mesh, MeshBasicMaterial, NoToneMapping, PerspectiveCamera } from 'three';
-	import { buildAvatar } from './avatar-skinned';
+	import { buildAvatar } from './avatar-gltf';
 	import { createBlurPasses } from './blur-pass';
 	import {
 		footTarget,
@@ -451,7 +451,9 @@
 	};
 
 	useTask((delta) => {
-		delta = Math.min(delta, 0.05);
+		// the first frame can report a negative delta: that would poison the springs (NaN)
+		delta = Math.min(Math.max(delta, 0), 0.05);
+		if (delta === 0) return;
 		time += delta;
 		idleTime += delta;
 		hoveredTime += delta;
@@ -807,6 +809,8 @@
 			headYaw.x - torsoYaw.x - counter - pelvisTwist + body.hy,
 			-walkRoll * 0.7 + body.hz
 		);
+		// model rigs: copy the pose onto the model's skeleton
+		avatar.update?.();
 	});
 </script>
 
