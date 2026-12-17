@@ -152,6 +152,12 @@
 	.avatar-stage.walk {
 		position: absolute;
 		inset: 0;
+		/* the hero is centred with side margins: reach out to the screen edges,
+		   so he can walk all the way out of the picture */
+		left: calc(50% - 50vw);
+		right: calc(50% - 50vw);
+		width: auto;
+		height: auto;
 		z-index: 0;
 		cursor: default;
 	}
