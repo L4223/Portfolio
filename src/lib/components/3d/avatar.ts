@@ -12,7 +12,10 @@ export type Avatar = {
 	root: THREE.Group;
 	torso: THREE.Group;
 	head: THREE.Group;
+	/** body above the legs: moves up and down while walking */
+	figure: THREE.Group;
 	arms: Array<{ shoulder: THREE.Group; elbow: THREE.Group; wrist: THREE.Group; side: number }>;
+	legs: Array<Leg>;
 	height: number;
 };
 
@@ -176,6 +179,12 @@ const buildArm = (side: number, shoulderY: number) => {
 	return { shoulder, elbow, wrist, side };
 };
 
+export type Leg = { hip: THREE.Group; knee: THREE.Group; ankle: THREE.Group; side: number };
+
+/** Hip height of the leg joints (figure space). */
+const HIP_Y = 0.82;
+const THIGH = 0.38;
+
 const buildLegs = (color: string) => {
 	const legs = new THREE.Group();
 	// pelvis / waistband the legs grow out of
@@ -196,24 +205,48 @@ const buildLegs = (color: string) => {
 			{ scale: [1, 1, 0.62] }
 		)
 	);
-	for (const side of [-1, 1]) {
-		const leg = mesh(
-			lathe([
-				[0, 0.06],
-				[0.079, 0.062],
-				[0.081, 0.2],
-				[0.083, 0.4],
-				[0.087, 0.6],
-				[0.093, 0.77],
-				[0.06, 0.83],
-				[0, 0.84]
-			]),
-			color,
-			{ position: [side * 0.1, 0, 0], rotation: [0, 0, side * 0.035] }
-		);
-		legs.add(leg);
 
-		const shoe = group([side * 0.12, 0, 0.065]);
+	// each leg: hip joint -> thigh -> knee joint -> shin -> ankle -> shoe,
+	// so the figure can walk. Wide jeans, so the knee seam hides in the cloth.
+	const joints: Array<Leg> = [];
+	for (const side of [-1, 1]) {
+		const hip = group([side * 0.1, HIP_Y, 0]);
+		hip.rotation.z = side * 0.035;
+		hip.add(
+			mesh(
+				lathe([
+					[0, -THIGH - 0.03],
+					[0.086, -THIGH - 0.025],
+					[0.088, -0.25],
+					[0.091, -0.1],
+					[0.093, -0.05],
+					[0.06, 0.01],
+					[0, 0.02]
+				]),
+				color
+			)
+		);
+
+		const knee = group([0, -THIGH, 0]);
+		knee.add(mesh(ball(0.086), color, { scale: [1, 0.7, 1] }));
+		knee.add(
+			mesh(
+				lathe([
+					[0, -0.385],
+					[0.079, -0.38],
+					[0.081, -0.24],
+					[0.084, -0.05],
+					[0.07, 0.02],
+					[0, 0.03]
+				]),
+				color
+			)
+		);
+		hip.add(knee);
+
+		// ankle sits on the ground (figure y = 0) when the leg is straight
+		const ankle = group([0, -(HIP_Y - THIGH), 0]);
+		const shoe = group([0, 0, 0.065]);
 		shoe.rotation.y = side * 0.18;
 		shoe.add(mesh(ball(0.07), C.shoe, { position: [0, 0.05, 0], scale: [0.85, 0.6, 2.25] }));
 		shoe.add(mesh(ball(0.07), C.sole, { position: [0, 0.018, 0], scale: [0.9, 0.22, 2.35] }));
@@ -225,9 +258,12 @@ const buildLegs = (color: string) => {
 				})
 			);
 		}
-		legs.add(shoe);
+		ankle.add(shoe);
+		knee.add(ankle);
+		legs.add(hip);
+		joints.push({ hip, knee, ankle, side });
 	}
-	return legs;
+	return { group: legs, joints };
 };
 
 const buildTorso = () => {
@@ -383,7 +419,8 @@ export const buildAvatar = (): Avatar => {
 	const figure = new THREE.Group();
 	root.add(figure);
 
-	figure.add(buildLegs(C.jeans));
+	const legs = buildLegs(C.jeans);
+	figure.add(legs.group);
 
 	const hipY = 0.9;
 	const torso = group([0, hipY, 0], buildTorso());
@@ -421,5 +458,5 @@ export const buildAvatar = (): Avatar => {
 
 	const height = 1.86;
 	figure.position.y = -height / 2;
-	return { root, torso, head, arms, height };
+	return { root, figure, torso, head, arms, legs: legs.joints, height };
 };

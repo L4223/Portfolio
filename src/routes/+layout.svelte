@@ -5,6 +5,7 @@
 	import '../markdown.css';
 	import { ModeWatcher } from 'mode-watcher';
 	import { language } from '$lib/stores/language';
+	import Companion from '$lib/components/3d/Companion.svelte';
 
 	$effect(() => {
 		document.documentElement.lang = $language;
@@ -18,3 +19,5 @@
 	<NavBar />
 	<div class="mt-[50px] flex flex-1 flex-col">{@render children()}</div>
 </div>
+<!-- small 3D figure at the edge of every page except home (wide screens only) -->
+<Companion />

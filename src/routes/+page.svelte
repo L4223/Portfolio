@@ -11,6 +11,8 @@
         import { href } from '$lib/utils';
         import { mode } from 'mode-watcher';
         import { Canvas } from '@threlte/core';
+        import { onNavigate } from '$app/navigation';
+        import { companionWillShow } from '$lib/components/3d/companion';
         import { WebGLRenderer } from 'three';
 
         // opaque canvas: the backdrop is drawn in WebGL in the page colour, so
@@ -18,6 +20,32 @@
         const createRenderer = (canvas: HTMLCanvasElement) =>
                 new WebGLRenderer({ canvas, alpha: false, antialias: true });
         import BlurredAvatar from '$lib/components/3d/BlurredAvatar.svelte';
+        import { onMount } from 'svelte';
+
+        // On large screens with a mouse the figure walks after the pointer: the
+        // canvas then spans the whole hero (behind the text) and `home` marks the
+        // spot where he stands when he is not walking.
+        let home: HTMLElement | undefined = $state();
+        let walk = $state(false);
+        let text: HTMLElement | undefined = $state();
+        let figure: { exit: () => Promise<void> } | undefined = $state();
+
+        // leaving for another page: he walks out to the right, and the small
+        // companion there walks in from the right
+        onNavigate((navigation) => {
+                if (!walk || !figure || !navigation.to || navigation.to.route.id === '/') return;
+                if (!companionWillShow()) return;
+                return figure.exit();
+        });
+        onMount(() => {
+                const query = window.matchMedia(
+                        '(min-width: 1024px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)'
+                );
+                const update = () => (walk = query.matches);
+                update();
+                query.addEventListener('change', update);
+                return () => query.removeEventListener('change', update);
+        });
 
         const greeting: LocalizedString = { de: 'Moin, ich bin Lasse!', en: "Hi, I'm Lasse!" };
         const role: LocalizedString = {
@@ -28,17 +56,18 @@
         const ctaResume: LocalizedString = { de: 'Lebenslauf', en: 'Resume' };
 
         const avatarLabel: LocalizedString = {
-                de: '3D-Figur von Lasse, weichgezeichnet. Zum Drehen ziehen.',
-                en: '3D figure of Lasse, blurred. Drag to turn.'
+                de: '3D-Figur von Lasse, weichgezeichnet. Läuft dem Mauszeiger hinterher, zum Drehen ziehen.',
+                en: '3D figure of Lasse, blurred. Walks after the mouse pointer, drag to turn.'
         };
 </script>
 
 <Title title={$HomeData.title} />
 <div class="flex w-full max-w-[1280px] flex-1 flex-col justify-center self-center">
         <div
-                class="flex flex-1 flex-col items-center justify-center gap-6 px-4 sm:px-8 lg:flex-row lg:justify-center lg:gap-0 lg:pl-6 xl:pl-10"
+                class="hero relative flex flex-1 flex-col items-center justify-center gap-6 px-4 sm:px-8 lg:flex-row lg:justify-center lg:gap-0 lg:pl-6 xl:pl-10"
 	>
                 <div
+                        bind:this={text}
                         class="content-container flex min-w-0 flex-col items-center justify-center gap-4 text-center lg:items-start lg:text-left"
                 >
                         <H1 className="lg:whitespace-nowrap">{translate(greeting, $language)}</H1>
@@ -84,10 +113,19 @@
 				<CarouselPrevious />
 			</Carousel> -->
 
-			<div class="avatar" role="img" aria-label={translate(avatarLabel, $language)}>
-				<Canvas {createRenderer}>
-					<BlurredAvatar />
-				</Canvas>
+			<!-- the canvas reaches beyond this box (room for raised arms); pointer
+			     input is taken by the box itself -->
+			<div class="avatar" class:walk bind:this={home} data-avatar-stage>
+				<div
+					class="avatar-stage"
+					class:walk
+					role="img"
+					aria-label={translate(avatarLabel, $language)}
+				>
+					<Canvas {createRenderer}>
+						<BlurredAvatar bind:this={figure} {home} {walk} avoid={text} />
+					</Canvas>
+				</div>
 			</div>
 		</div>
 	</div>
@@ -100,9 +138,49 @@
 	.avatar {
 		width: min(252px, 70vw);
 		height: min(560px, 52vh);
+	}
+
+	.avatar:not(.walk) {
+		position: relative;
 		cursor: grab;
 		touch-action: pan-y;
+	}
+
+	.avatar:not(.walk):active {
+		cursor: grabbing;
+	}
+
+	/* standing figure: the canvas is wider and a bit taller than the box, so a
+	   waving hand is not cut off; it lets clicks through to the page */
+	.avatar-stage:not(.walk) {
+		position: absolute;
+		left: -55%;
+		right: -55%;
+		top: -10%;
+		bottom: 0;
+		pointer-events: none;
+	}
+
+	.avatar-stage {
+		width: auto;
+		height: auto;
+		touch-action: pan-y;
 		animation: avatar-in 1.2s ease-out both;
+	}
+
+	/* walking: the canvas covers the whole hero behind the text, the .avatar
+	   box only keeps its place in the layout as the figure's home spot */
+	.avatar-stage.walk {
+		position: absolute;
+		inset: 0;
+		/* the hero is centred with side margins: reach out to the screen edges,
+		   so he can walk all the way out of the picture */
+		left: calc(50% - 50vw);
+		right: calc(50% - 50vw);
+		width: auto;
+		height: auto;
+		z-index: 0;
+		cursor: default;
 	}
 
 	@media (min-width: 1280px) {
@@ -111,7 +189,7 @@
 		}
 	}
 
-	.avatar:active {
+	.avatar-stage:active {
 		cursor: grabbing;
 	}
 
@@ -122,7 +200,7 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.avatar {
+		.avatar-stage {
 			animation: none;
 		}
 	}
