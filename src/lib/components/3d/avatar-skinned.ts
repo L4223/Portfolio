@@ -14,6 +14,7 @@
  * so gait.ts, gestures.ts and BlurredAvatar.svelte drive it unchanged.
  */
 import * as THREE from 'three';
+import { SimplifyModifier } from 'three/examples/jsm/modifiers/SimplifyModifier.js';
 
 /**
  * A bone that can stand in wherever the old rig exposed groups. `isGroup` is
@@ -50,8 +51,8 @@ const C = {
 	iris: '#6a4a33',
 	pupil: '#1c1c22',
 	lips: '#c98b7c',
-	tee: '#151518',
-	jeans: '#1e1e23',
+	tee: '#1d1d21',
+	jeans: '#26262c',
 	shoe: '#26262c',
 	stripe: '#ececf0',
 	sole: '#6e5342'
@@ -61,6 +62,10 @@ const C = {
 // figure space: feet on y = 0, +x = his left, +z = forward
 
 const HEIGHT = 1.86;
+/** low-poly look: the smooth surface (this cell size) is simplified to about
+ * this many vertices, flat shaded with one colour per facet */
+const SURFACE_CELL = 0.016;
+const LOW_POLY_VERTICES = 1400;
 const PELVIS_Y = 0.95;
 const TORSO_Y = 0.98;
 /** hip joint height; BlurredAvatar's squat compensation assumes 0.82 */
@@ -782,59 +787,53 @@ let shoeGeometry: THREE.BufferGeometry | null = null;
 const buildBodyGeometry = (rig: Rig) => {
 	if (bodyGeometry) return bodyGeometry;
 	const body = buildBodyField(rig);
-	const cell = 0.0086;
-	const { positions, normals, indices } = surfaceNets({
+	// 1. the smooth body surface, at a moderate resolution
+	const surface = surfaceNets({
 		sdf: body.sdf,
 		min: [-0.75, 0.03, -0.22],
 		max: [0.75, 1.9, 0.24],
-		cell
+		cell: SURFACE_CELL
 	});
+	let geometry = new THREE.BufferGeometry();
+	geometry.setAttribute('position', new THREE.BufferAttribute(surface.positions, 3));
+	geometry.setIndex(Array.from(surface.indices));
+	// 2. low-poly: collapse it to a few big facets
+	const vertexCount = surface.positions.length / 3;
+	geometry = new SimplifyModifier().modify(geometry, Math.max(0, vertexCount - LOW_POLY_VERTICES));
+	// 3. every triangle its own vertices, one flat colour per triangle
+	geometry = geometry.toNonIndexed();
+	geometry.deleteAttribute('normal');
+	geometry.deleteAttribute('uv');
+	const positions = geometry.getAttribute('position').array as Float32Array;
 	const count = positions.length / 3;
 
 	const colors = new Float32Array(count * 3);
 	const palette = [linear(C.skin), linear(C.tee), linear(C.jeans), linear(C.hair)];
-	const blush = linear(C.blush);
 	const shade = linear(C.skinShade);
 	const regions = [0, 0, 0, 0];
 	const color = new THREE.Color();
-	for (let v = 0; v < count; v++) {
-		const x = positions[v * 3];
-		const y = positions[v * 3 + 1];
-		const z = positions[v * 3 + 2];
+	for (let t = 0; t < count; t += 3) {
+		let x = 0;
+		let y = 0;
+		let z = 0;
+		for (let k = 0; k < 3; k++) {
+			x += positions[(t + k) * 3] / 3;
+			y += positions[(t + k) * 3 + 1] / 3;
+			z += positions[(t + k) * 3 + 2] / 3;
+		}
 		body.regions(x, y, z, regions);
 		let best = 0;
 		for (let r = 1; r < 4; r++) if (regions[r] < regions[best]) best = r;
-		// soft blend over about half a cell, so region borders are not jagged
-		let total = 0;
-		color.setRGB(0, 0, 0);
-		for (let r = 0; r < 4; r++) {
-			const w = Math.exp(-(regions[r] - regions[best]) / (cell * 0.12));
-			total += w;
-			color.r += palette[r].r * w;
-			color.g += palette[r].g * w;
-			color.b += palette[r].b * w;
-		}
-		color.multiplyScalar(1 / total);
-		if (best === 0) {
-			const b = body.blush(x, y, z);
-			if (b > 0) color.lerp(blush, b * 0.55);
-			// slightly deeper tone on the hands and under the jaw
-			if (y < 1.0) color.lerp(shade, 0.25);
-		}
-		const ao = occlusion(body.sdf, positions, normals, v, 0.012);
-		color.multiplyScalar(0.25 + 0.75 * ao);
-		colors.set([color.r, color.g, color.b], v * 3);
+		color.copy(palette[best]);
+		if (best === 0 && y < 1.0) color.lerp(shade, 0.35); // hands a touch deeper
+		for (let k = 0; k < 3; k++) colors.set([color.r, color.g, color.b], (t + k) * 3);
 	}
 
 	const { skinIndex, skinWeight } = computeWeights(rig, positions);
-
-	const geometry = new THREE.BufferGeometry();
-	geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-	geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
 	geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 	geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndex, 4));
 	geometry.setAttribute('skinWeight', new THREE.BufferAttribute(skinWeight, 4));
-	geometry.setIndex(count > 65535 ? new THREE.Uint32BufferAttribute(indices, 1) : new THREE.Uint16BufferAttribute(indices, 1));
+	geometry.computeVertexNormals();
 	geometry.computeBoundingSphere();
 	bodyGeometry = geometry;
 	return geometry;
@@ -860,7 +859,7 @@ const buildShoeGeometry = () => {
 		sdf,
 		min: [-0.08, G - 0.01, -0.11],
 		max: [0.08, G + 0.15, 0.25],
-		cell: 0.0045,
+		cell: 0.014,
 		band: 3
 	});
 	const count = positions.length / 3;
@@ -876,16 +875,8 @@ const buildShoeGeometry = () => {
 		const isSole = sole(x, y, z) < upper(x, y, z);
 		color.copy(isSole ? soleC : shoe);
 		if (isSole && y > G + 0.012) color.lerp(stripe, 0.85); // white midsole line
-		if (!isSole && Math.abs(x) > 0.028 && y > G + 0.02 && y < G + 0.075) {
-			// three slanted side stripes
-			const u = z + (y - G) * 0.55;
-			for (let i = 0; i < 3; i++) {
-				const c = 0.012 + i * 0.026;
-				if (Math.abs(u - c) < 0.0065) color.copy(stripe);
-			}
-		}
-		const ao = occlusion(sdf, positions, normals, v, 0.008);
-		color.multiplyScalar(0.35 + 0.65 * ao);
+		const ao = occlusion(sdf, positions, normals, v, 0.012);
+		color.multiplyScalar(0.6 + 0.4 * ao);
 		colors.set([color.r, color.g, color.b], v * 3);
 	}
 	const geometry = new THREE.BufferGeometry();
@@ -906,16 +897,19 @@ const mat = (key: string, make: () => THREE.Material) => {
 	return materials.get(key)!;
 };
 const vertexColored = (roughness: number) =>
-	mat(`vc:${roughness}`, () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0 }));
+	mat(
+		`vc:${roughness}`,
+		() => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0, flatShading: true })
+	);
 const solid = (color: string, roughness = 0.6) =>
-	mat(`${color}:${roughness}`, () => new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 }));
+	mat(`${color}:${roughness}`, () => new THREE.MeshStandardMaterial({ color, roughness, metalness: 0, flatShading: true }));
 
 const shared = {
-	ball: null as THREE.SphereGeometry | null,
+	ball: null as THREE.IcosahedronGeometry | null,
 	capsule: null as THREE.CapsuleGeometry | null
 };
-const ball = () => (shared.ball ??= new THREE.SphereGeometry(1, 24, 16));
-const capsule = () => (shared.capsule ??= new THREE.CapsuleGeometry(1, 1, 4, 10));
+const ball = () => (shared.ball ??= new THREE.IcosahedronGeometry(1, 1));
+const capsule = () => (shared.capsule ??= new THREE.CapsuleGeometry(1, 1, 1, 5));
 
 const part = (
 	geometry: THREE.BufferGeometry,
@@ -933,26 +927,11 @@ const part = (
 
 /** eyes, brows and lips, rigid on the head bone (head-local coordinates) */
 const buildFace = (head: Joint) => {
+	// low-poly: just small dark eyes and brows, like the rest built from facets
 	for (const side of [-1, 1]) {
-		const eye = new THREE.Group();
-		eye.position.set(side * 0.032, 0.058, 0.079);
-		eye.rotation.y = side * 0.25;
-		eye.add(part(ball(), solid(C.eyeWhite, 0.35), [0, 0, 0], [0.0165, 0.0185, 0.0105]));
-		eye.add(part(ball(), solid(C.iris, 0.4), [side * -0.001, -0.001, 0.0066], [0.0112, 0.0122, 0.0054]));
-		eye.add(part(ball(), solid(C.pupil, 0.3), [side * -0.001, -0.001, 0.0094], [0.006, 0.0066, 0.0036]));
-		eye.add(part(ball(), solid(C.eyeWhite, 0.2), [side * -0.0052, 0.004, 0.0114], [0.0026, 0.0026, 0.0016]));
-		// soft upper lid, so the eyes look relaxed instead of staring
-		eye.add(part(ball(), solid(C.skinShade, 0.7), [0, 0.0105, 0.0005], [0.0178, 0.0095, 0.0112], [-0.15, 0, 0]));
-		head.add(eye);
-		head.add(
-			part(capsule(), solid(C.brow, 0.8), [side * 0.034, 0.088, 0.092], [0.0052, 0.026, 0.0045], [
-				0,
-				side * -0.3,
-				Math.PI / 2 - side * 0.12
-			])
-		);
+		head.add(part(ball(), solid(C.pupil, 0.5), [side * 0.034, 0.056, 0.086], [0.009, 0.011, 0.006]));
+		head.add(part(ball(), solid(C.brow, 0.8), [side * 0.036, 0.082, 0.09], [0.019, 0.0055, 0.006], [0, 0, side * -0.1]));
 	}
-	head.add(part(capsule(), solid(C.lips, 0.6), [0, -0.005, 0.093], [0.0058, 0.024, 0.005], [0, 0, Math.PI / 2]));
 };
 
 // ------------------------------------------------------------------ figure

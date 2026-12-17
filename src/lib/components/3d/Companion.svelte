@@ -6,7 +6,6 @@
 	import { translate, type LocalizedString } from '$lib/i18n';
 	import { language } from '$lib/stores/language';
 	import BlurredAvatar from './BlurredAvatar.svelte';
-	import { avatarReady } from './avatar-gltf';
 	import { COMPANION_QUERY, COMPANION_STORAGE_KEY as STORAGE_KEY } from './companion';
 
 	/**
@@ -50,8 +49,8 @@
 
 	const labels: Record<string, LocalizedString> = {
 		figure: {
-			de: 'Lasse als kleine 3D-Figur. Anklicken zum Winken, ziehen zum Drehen. 3D-Modell „Dude“ von Egunoff, CC BY 4.0.',
-			en: 'Lasse as a small 3D figure. Click to wave, drag to turn. 3D model "Dude" by Egunoff, CC BY 4.0.'
+			de: 'Lasse als kleine 3D-Figur. Anklicken zum Winken, ziehen zum Drehen.',
+			en: 'Lasse as a small 3D figure. Click to wave, drag to turn.'
 		},
 		hide: { de: 'Figur ausblenden', en: 'Hide figure' },
 		show: { de: 'Figur einblenden', en: 'Show figure' }
@@ -83,9 +82,7 @@
 			></div>
 			{#if spot}
 				<Canvas {createRenderer}>
-					{#await avatarReady then}
-						<BlurredAvatar variant="companion" home={spot} routeKey={$page.url.pathname} />
-					{/await}
+					<BlurredAvatar variant="companion" home={spot} routeKey={$page.url.pathname} />
 				</Canvas>
 			{/if}
 			<button

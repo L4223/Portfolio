@@ -6,7 +6,7 @@
 	import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 	import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 	import { CircleGeometry, Mesh, MeshBasicMaterial, NoToneMapping, PerspectiveCamera } from 'three';
-	import { buildAvatar } from './avatar-gltf';
+	import { buildAvatar } from './avatar-skinned';
 	import { createBlurPasses } from './blur-pass';
 	import {
 		footTarget,
