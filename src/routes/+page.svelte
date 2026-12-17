@@ -25,6 +25,7 @@
         // spot where he stands when he is not walking.
         let home: HTMLElement | undefined = $state();
         let walk = $state(false);
+        let text: HTMLElement | undefined = $state();
         onMount(() => {
                 const query = window.matchMedia(
                         '(min-width: 1024px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)'
@@ -55,6 +56,7 @@
                 class="hero relative flex flex-1 flex-col items-center justify-center gap-6 px-4 sm:px-8 lg:flex-row lg:justify-center lg:gap-0 lg:pl-6 xl:pl-10"
 	>
                 <div
+                        bind:this={text}
                         class="content-container flex min-w-0 flex-col items-center justify-center gap-4 text-center lg:items-start lg:text-left"
                 >
                         <H1 className="lg:whitespace-nowrap">{translate(greeting, $language)}</H1>
@@ -103,12 +105,13 @@
 			<div class="avatar" bind:this={home}>
 				<div
 					class="avatar-stage"
+					data-avatar-stage
 					class:walk
 					role="img"
 					aria-label={translate(avatarLabel, $language)}
 				>
 					<Canvas {createRenderer}>
-						<BlurredAvatar {home} {walk} />
+						<BlurredAvatar {home} {walk} avoid={text} />
 					</Canvas>
 				</div>
 			</div>
