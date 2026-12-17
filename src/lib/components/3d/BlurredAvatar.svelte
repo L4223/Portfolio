@@ -748,7 +748,8 @@
 		avatar.figure.rotation.z = clamp(-turnRate * speed * 0.05, -0.12, 0.12) + sway;
 		avatar.torso.scale.set(1 + breath * 0.007, 1 + breath * 0.009, 1 + breath * 0.012);
 		const walkPitch =
-			0.045 * amount + clamp(accel * 0.05, -0.06, 0.08) + 0.012 * amount * Math.cos(2 * phase - 0.6);
+			// upright: only a hint of lean, so he does not walk bent at the hip
+			0.01 * amount + clamp(accel * 0.02, -0.02, 0.03) + 0.006 * amount * Math.cos(2 * phase - 0.6);
 		const walkRoll = -0.018 * amount * Math.sin(phase - 0.3) - 0.035 * w;
 		avatar.torso.rotation.x = walkPitch - breath * 0.006 + body.tx;
 		avatar.torso.rotation.z = walkRoll + body.tz;

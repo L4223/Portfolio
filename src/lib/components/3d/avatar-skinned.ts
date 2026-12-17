@@ -15,6 +15,8 @@
  */
 import * as THREE from 'three';
 import { SimplifyModifier } from 'three/examples/jsm/modifiers/SimplifyModifier.js';
+import { ConvexGeometry } from 'three/examples/jsm/geometries/ConvexGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
  * A bone that can stand in wherever the old rig exposed groups. `isGroup` is
@@ -66,6 +68,8 @@ const HEIGHT = 1.86;
  * this many vertices, flat shaded with one colour per facet */
 const SURFACE_CELL = 0.016;
 const LOW_POLY_VERTICES = 1400;
+/** hands are drawn this much larger than anatomical (they vanish otherwise) */
+const HAND_SCALE = 1.25;
 const PELVIS_Y = 0.95;
 const TORSO_Y = 0.98;
 /** hip joint height; BlurredAvatar's squat compensation assumes 0.82 */
@@ -594,24 +598,13 @@ const buildBodyField = (rig: Rig): Body => {
 		const foreMuscle = ellipsoid([s * 0.004, -UPPER - 0.075, 0.002], [0.042, 0.085, 0.041]);
 		const wristFlat = ellipsoid([0, W + 0.025, 0], [0.02, 0.045, 0.03]);
 		// hand: palm faces the body, fingers point down, thumb in front
-		const palm = roundBox([inward * 0.001, W - 0.05, 0.002], [0.006, 0.04, 0.03], 0.011);
-		const thenar = ellipsoid([inward * 0.008, W - 0.04, 0.024], [0.014, 0.032, 0.018]);
-		const fingerZ = [0.026, 0.0088, -0.0088, -0.025];
-		const fingerL = [0.082, 0.092, 0.087, 0.068];
-		const fingers = fingerZ.map((fz, i) => {
-			const r = i === 3 ? 0.0085 : 0.0095;
-			const a = [inward * 0.001, W - 0.092, fz];
-			const b = [inward * 0.006, W - 0.092 - fingerL[i] * 0.55, fz * 0.97];
-			const c = [inward * 0.02, W - 0.092 - fingerL[i] * 0.95, fz * 0.93];
-			const p1 = roundCone(a, b, r, r * 0.97);
-			const p2 = roundCone(b, c, r * 0.97, r * 0.85);
-			return (x: number, y: number, z: number) => Math.min(p1(x, y, z), p2(x, y, z));
-		});
-		const thumb1 = roundCone([inward * 0.006, W - 0.03, 0.03], [inward * 0.014, W - 0.066, 0.05], 0.013, 0.0108);
-		const thumb2 = roundCone([inward * 0.014, W - 0.066, 0.05], [inward * 0.022, W - 0.094, 0.054], 0.0108, 0.0092);
-		const handCentre = W - 0.1;
+		// low-poly hand: a mitten (palm and closed fingers) with a thumb in front
+		const palm = roundBox([inward * 0.002, W - 0.05, 0.002], [0.012, 0.042, 0.034], 0.012);
+		const fingers = roundBox([inward * 0.008, W - 0.118, -0.002], [0.011, 0.036, 0.031], 0.011);
+		const thumb = roundCone([inward * 0.006, W - 0.032, 0.032], [inward * 0.02, W - 0.084, 0.05], 0.014, 0.011);
+		const handCentre = W - 0.1 * HAND_SCALE;
 		const local: SDF = (x, y, z) => {
-			const cy = clamp(y, W - 0.2, 0);
+			const cy = clamp(y, W - 0.2 * HAND_SCALE, 0);
 			const bound = Math.hypot(x, y - cy, z) - 0.07;
 			if (bound > 0.06) return bound;
 			let d = smin(upper(x, y, z), biceps(x, y, z), 0.03);
@@ -620,15 +613,16 @@ const buildBodyField = (rig: Rig): Body => {
 			d = smin(d, fore(x, y, z), 0.03);
 			d = smin(d, foreMuscle(x, y, z), 0.035);
 			d = smin(d, wristFlat(x, y, z), 0.02);
-			// hand only where it can matter
-			const dh = Math.hypot(x, y - handCentre, z) - 0.14;
+			// hand only where it can matter; drawn HAND_SCALE times larger around
+			// the wrist, so it reads as a hand in the low-poly look
+			const dh = Math.hypot(x, y - handCentre, z) - 0.14 * HAND_SCALE;
 			if (dh > 0.03) return Math.min(d, dh);
-			let h = smin(palm(x, y, z), thenar(x, y, z), 0.015);
-			let f = fingers[0](x, y, z);
-			for (let i = 1; i < 4; i++) f = smin(f, fingers[i](x, y, z), 0.005);
-			h = smin(h, f, 0.012);
-			h = smin(h, smin(thumb1(x, y, z), thumb2(x, y, z), 0.006), 0.012);
-			return smin(d, h, 0.02);
+			const hx = x / HAND_SCALE;
+			const hy = W + (y - W) / HAND_SCALE;
+			const hz = z / HAND_SCALE;
+			let h = smin(palm(hx, hy, hz), fingers(hx, hy, hz), 0.02);
+			h = smin(h, thumb(hx, hy, hz), 0.012);
+			return smin(d, h * HAND_SCALE, 0.02);
 		};
 		return inFrame(arm.shoulder.matrixWorld, local);
 	});
@@ -781,6 +775,56 @@ const computeWeights = (rig: Rig, positions: Float32Array) => {
 
 // --------------------------------------------------------------- geometry
 
+/** clothing edges (bind pose, figure space) */
+const HEM_Y = 0.875; // lower edge of the tee
+const SLEEVE_END = -0.15; // along the upper arm, shoulder space
+/** crew neck: lower at the front */
+const collarY = (z: number) => 1.553 - 0.32 * Math.max(0, z);
+
+/**
+ * Cut a triangle soup (xyz per vertex, three vertices per triangle) along the
+ * zero level of `side`: a triangle crossing it becomes three, each on one
+ * side. Winding is kept.
+ */
+const splitTriangles = (soup: number[], side: (x: number, y: number, z: number) => number) => {
+	const out: number[] = [];
+	const v = [0, 0, 0].map(() => [0, 0, 0]);
+	const d = [0, 0, 0];
+	const lerp = (a: number[], b: number[], da: number, db: number) => {
+		const t = da / (da - db);
+		return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+	};
+	for (let t = 0; t < soup.length; t += 9) {
+		for (let k = 0; k < 3; k++) {
+			v[k] = [soup[t + k * 3], soup[t + k * 3 + 1], soup[t + k * 3 + 2]];
+			d[k] = side(v[k][0], v[k][1], v[k][2]);
+		}
+		const pos = d.filter((x) => x > 1e-6).length;
+		const neg = d.filter((x) => x < -1e-6).length;
+		if (pos === 0 || neg === 0) {
+			for (let k = 0; k < 9; k++) out.push(soup[t + k]);
+			continue;
+		}
+		// the vertex alone on its side goes first (cyclic order kept)
+		let lone = 0;
+		for (let k = 0; k < 3; k++) {
+			const others = [d[(k + 1) % 3], d[(k + 2) % 3]];
+			if (others.every((o) => Math.sign(o) !== Math.sign(d[k]) || o === 0)) lone = k;
+		}
+		const a = v[lone];
+		const b = v[(lone + 1) % 3];
+		const c = v[(lone + 2) % 3];
+		const da = d[lone];
+		const db = d[(lone + 1) % 3];
+		const dc = d[(lone + 2) % 3];
+		// the edges from the lone vertex cross the cut (unless a vertex sits on it)
+		const ab = Math.sign(db) === Math.sign(da) || db === 0 ? b : lerp(a, b, da, db);
+		const ac = Math.sign(dc) === Math.sign(da) || dc === 0 ? c : lerp(a, c, da, dc);
+		out.push(...a, ...ab, ...ac, ...ab, ...b, ...c, ...ab, ...c, ...ac);
+	}
+	return out;
+};
+
 let bodyGeometry: THREE.BufferGeometry | null = null;
 let shoeGeometry: THREE.BufferGeometry | null = null;
 
@@ -800,12 +844,35 @@ const buildBodyGeometry = (rig: Rig) => {
 	// 2. low-poly: collapse it to a few big facets
 	const vertexCount = surface.positions.length / 3;
 	geometry = new SimplifyModifier().modify(geometry, Math.max(0, vertexCount - LOW_POLY_VERTICES));
-	// 3. every triangle its own vertices, one flat colour per triangle
+	// 3. every triangle its own vertices; cut them along the clothing edges
+	// (hem, sleeve ends, collar), so each facet lies on one side of an edge
+	// and the edges come out straight
 	geometry = geometry.toNonIndexed();
-	geometry.deleteAttribute('normal');
-	geometry.deleteAttribute('uv');
-	const positions = geometry.getAttribute('position').array as Float32Array;
+	const armInverse = rig.arms.map((arm) => arm.shoulder.matrixWorld.clone().invert());
+	const local = new THREE.Vector3();
+	const sleeveCut = (i: number) => (x: number, y: number, z: number) =>
+		local.set(x, y, z).applyMatrix4(armInverse[i]).y - SLEEVE_END;
+	let triangles = Array.from(geometry.getAttribute('position').array as Float32Array);
+	triangles = splitTriangles(triangles, (_x, y) => y - HEM_Y);
+	triangles = splitTriangles(triangles, sleeveCut(0));
+	triangles = splitTriangles(triangles, sleeveCut(1));
+	triangles = splitTriangles(triangles, (_x, y, z) => y - collarY(z));
+	const positions = new Float32Array(triangles);
+	geometry = new THREE.BufferGeometry();
+	geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 	const count = positions.length / 3;
+
+	/** clothing by the same edges the mesh was cut along */
+	const classify = (x: number, y: number, z: number, best: number) => {
+		if (best === 3) return 3; // hair
+		for (let i = 0; i < rig.arms.length; i++) {
+			local.set(x, y, z).applyMatrix4(armInverse[i]);
+			if (local.y < 0.03 && Math.hypot(local.x, local.z) < 0.11) return local.y > SLEEVE_END ? 1 : 0;
+		}
+		if (y > 1.42 && Math.abs(x) < 0.2) return y < collarY(z) ? 1 : 0; // neck / collar
+		if (best === 1 || best === 2) return y >= HEM_Y ? 1 : 2; // tee / trousers
+		return best;
+	};
 
 	const colors = new Float32Array(count * 3);
 	const palette = [linear(C.skin), linear(C.tee), linear(C.jeans), linear(C.hair)];
@@ -824,6 +891,7 @@ const buildBodyGeometry = (rig: Rig) => {
 		body.regions(x, y, z, regions);
 		let best = 0;
 		for (let r = 1; r < 4; r++) if (regions[r] < regions[best]) best = r;
+		best = classify(x, y, z, best);
 		color.copy(palette[best]);
 		if (best === 0 && y < 1.0) color.lerp(shade, 0.35); // hands a touch deeper
 		for (let k = 0; k < 3; k++) colors.set([color.r, color.g, color.b], (t + k) * 3);
@@ -843,47 +911,46 @@ const buildBodyGeometry = (rig: Rig) => {
 const buildShoeGeometry = () => {
 	if (shoeGeometry) return shoeGeometry;
 	const G = -ANKLE_Y; // ground
-	const heel = ellipsoid([0, G + 0.05, -0.03], [0.047, 0.056, 0.052]);
-	const toeBox = ellipsoid([0, G + 0.037, 0.105], [0.05, 0.036, 0.118]);
-	const instep = roundCone([0, G + 0.07, -0.01], [0, G + 0.042, 0.15], 0.046, 0.032);
-	const collar = roundCone([0, G + 0.06, -0.015], [0, G + 0.095, -0.018], 0.047, 0.045);
-	const sole = roundBox([0, G + 0.012, 0.07], [0.045, 0.005, 0.143], 0.008);
+	const heel = ellipsoid([0, G + 0.058, -0.035], [0.064, 0.064, 0.066]);
+	const toeBox = ellipsoid([0, G + 0.044, 0.115], [0.068, 0.045, 0.14]);
+	const instep = roundCone([0, G + 0.08, -0.01], [0, G + 0.05, 0.17], 0.06, 0.044);
+	const collar = roundCone([0, G + 0.068, -0.022], [0, G + 0.11, -0.024], 0.06, 0.057);
 	const upper: SDF = (x, y, z) => {
 		let d = smin(heel(x, y, z), toeBox(x, y, z), 0.05);
 		d = smin(d, instep(x, y, z), 0.03);
 		d = smin(d, collar(x, y, z), 0.03);
-		return Math.max(d, G + 0.012 - y);
+		return Math.max(d, G + 0.016 - y);
 	};
-	const sdf: SDF = (x, y, z) => Math.min(upper(x, y, z), sole(x, y, z));
-	const { positions, normals, indices } = surfaceNets({
-		sdf,
-		min: [-0.08, G - 0.01, -0.11],
-		max: [0.08, G + 0.15, 0.25],
-		cell: 0.014,
-		band: 3
-	});
-	const count = positions.length / 3;
-	const colors = new Float32Array(count * 3);
-	const shoe = linear(C.shoe);
-	const soleC = linear(C.sole);
-	const stripe = linear(C.stripe);
-	const color = new THREE.Color();
-	for (let v = 0; v < count; v++) {
-		const x = positions[v * 3];
-		const y = positions[v * 3 + 1];
-		const z = positions[v * 3 + 2];
-		const isSole = sole(x, y, z) < upper(x, y, z);
-		color.copy(isSole ? soleC : shoe);
-		if (isSole && y > G + 0.012) color.lerp(stripe, 0.85); // white midsole line
-		const ao = occlusion(sdf, positions, normals, v, 0.012);
-		color.multiplyScalar(0.6 + 0.4 * ao);
-		colors.set([color.r, color.g, color.b], v * 3);
-	}
-	const geometry = new THREE.BufferGeometry();
-	geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-	geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-	geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-	geometry.setIndex(indices);
+	// the sole stays inside the upper's outline (narrower, not longer)
+	const sole = roundBox([0, G + 0.012, 0.078], [0.05, 0.006, 0.158], 0.008);
+	// low-poly: convex hulls over a few points of each surface (upper, sole)
+	const hull = (part: SDF, keep: (y: number) => boolean, every: number) => {
+		const surface = surfaceNets({
+			sdf: part,
+			min: [-0.1, G - 0.01, -0.13],
+			max: [0.1, G + 0.17, 0.28],
+			cell: 0.008,
+			band: 3
+		});
+		const points: THREE.Vector3[] = [];
+		for (let v = 0; v < surface.positions.length / 3; v += every) {
+			const y = surface.positions[v * 3 + 1];
+			if (keep(y)) points.push(new THREE.Vector3(surface.positions[v * 3], y, surface.positions[v * 3 + 2]));
+		}
+		return new ConvexGeometry(points).toNonIndexed();
+	};
+	const upperHull = hull(upper, () => true, 23);
+	const soleHull = hull(sole, () => true, 7);
+	const colorize = (g: THREE.BufferGeometry, hex: string) => {
+		const c = linear(hex);
+		const colors = new Float32Array(g.getAttribute('position').count * 3);
+		for (let k = 0; k < colors.length; k += 3) colors.set([c.r, c.g, c.b], k);
+		g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+		g.deleteAttribute('normal');
+		return g;
+	};
+	const geometry = mergeGeometries([colorize(upperHull, C.shoe), colorize(soleHull, C.stripe)])!;
+	geometry.computeVertexNormals();
 	geometry.computeBoundingSphere();
 	shoeGeometry = geometry;
 	return geometry;

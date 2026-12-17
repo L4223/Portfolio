@@ -29,8 +29,8 @@ export const legGeometry = (leg: { hip: Joint; knee: Joint; ankle: Joint }): Leg
 });
 
 /** heel and toe pivot of the shoe, ahead (+) / behind (−) the ankle */
-const HEEL = -0.09;
-const TOE = 0.21;
+const HEEL = -0.1;
+const TOE = 0.225;
 
 const STANCE = 0.6;
 const HEEL_ROCKER = 0.1;
