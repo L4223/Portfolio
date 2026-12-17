@@ -56,7 +56,7 @@ const C = {
 	tee: '#1d1d21',
 	jeans: '#26262c',
 	shoe: '#26262c',
-	stripe: '#ececf0',
+	stripe: '#7a7a81', // sole: muted grey, not white
 	sole: '#6e5342'
 };
 
@@ -915,14 +915,14 @@ const buildShoeGeometry = () => {
 	const toeBox = ellipsoid([0, G + 0.044, 0.115], [0.068, 0.045, 0.14]);
 	const instep = roundCone([0, G + 0.08, -0.01], [0, G + 0.05, 0.17], 0.06, 0.044);
 	const collar = roundCone([0, G + 0.068, -0.022], [0, G + 0.11, -0.024], 0.06, 0.057);
-	const upper: SDF = (x, y, z) => {
-		let d = smin(heel(x, y, z), toeBox(x, y, z), 0.05);
-		d = smin(d, instep(x, y, z), 0.03);
-		d = smin(d, collar(x, y, z), 0.03);
-		return Math.max(d, G + 0.016 - y);
+	const shape: SDF = (x, y, z) => {
+		const d = smin(heel(x, y, z), toeBox(x, y, z), 0.05);
+		return smin(smin(d, instep(x, y, z), 0.03), collar(x, y, z), 0.03);
 	};
-	// the sole stays inside the upper's outline (narrower, not longer)
-	const sole = roundBox([0, G + 0.012, 0.078], [0.05, 0.006, 0.158], 0.008);
+	const upper: SDF = (x, y, z) => Math.max(shape(x, y, z), G + 0.016 - y);
+	// the sole follows the outline of the foot just above it (rounded toe and
+	// heel), a touch inset, so it never sticks out past the upper
+	const sole: SDF = (x, y, z) => Math.max(shape(x, G + 0.03, z) + 0.002, Math.abs(y - (G + 0.011)) - 0.011);
 	// low-poly: convex hulls over a few points of each surface (upper, sole)
 	const hull = (part: SDF, keep: (y: number) => boolean, every: number) => {
 		const surface = surfaceNets({
