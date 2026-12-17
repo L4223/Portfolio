@@ -6,9 +6,19 @@
 	import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 	import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 	import { CircleGeometry, Mesh, MeshBasicMaterial, NoToneMapping, PerspectiveCamera } from 'three';
-	import { buildAvatar } from './avatar';
+	import { buildAvatar } from './avatar-skinned';
 	import { createBlurPasses } from './blur-pass';
-	import { bob, legPose } from './gait';
+	import {
+		footTarget,
+		legGeometry,
+		pelvisHeight,
+		smoothDamp,
+		solveLeg,
+		spring,
+		STRIDE,
+		type Foot,
+		type LegAngles
+	} from './gait';
 	import { createGestures, type GestureKind } from './gestures';
 
 	type Props = {
@@ -56,7 +66,6 @@
 	const Z_FAR = -2.6; // furthest away
 	const DEPTH_PER_UNIT = 1.4; // pointer height above his centre -> distance back
 	const MAX_SPEED = 1.25; // units per second
-	const STRIDE = 1.3; // distance covered by one full gait cycle (two steps)
 	const TURN_SPEED = 3.2; // max. turning speed, rad/s
 	const RETURN_AFTER = 8; // seconds without pointer movement -> walk back home
 
@@ -258,7 +267,6 @@
 	let walking = false;
 	let goingHome = false;
 	let farFor = 0; // how long the target has been far away
-	let amount = 0; // 0 = standing, 1 = full walk
 	let cycle = 0; // gait cycle position, 1 = two steps
 	let yaw = companion ? -0.45 : 0; // 0 = facing the camera
 	let turnRate = 0;
@@ -269,10 +277,32 @@
 	let lastIdleThought = 0;
 	const reactedTo = new WeakMap<Element, number>();
 	let queued: { kind: GestureKind; side: number; elevation: number } | null = null;
-	// head / torso turn, smoothed separately so gestures can add on top
-	let headYaw = 0;
-	let headPitch = 0;
-	let torsoYaw = 0;
+	// head / torso turn, smoothed separately so gestures can add on top: the
+	// head leads, the torso follows later (critically damped, no overshoot)
+	const headYaw = spring();
+	const headPitch = spring();
+	const torsoYaw = spring();
+
+	// legs: foot paths + IK, the body is carried by the planted foot
+	const geometry = legGeometry(avatar.legs[0]);
+	const restHipZ = avatar.legs.map((leg) => leg.hip.rotation.z);
+	const restHipY = avatar.legs.map((leg) => leg.hip.rotation.y);
+	// yaw outermost at the hip, so the legs can be turned against the pelvis
+	avatar.legs.forEach((leg) => (leg.hip.rotation.order = 'YXZ'));
+	const feet: Foot[] = avatar.legs.map(() => ({ z: 0, y: 0, pitch: 0, stance: true, anchor: 0 }));
+	const lastAnchor: Array<number | null> = avatar.legs.map(() => null);
+	// planted feet stay put on the floor while he turns: offsets in his frame
+	const lock = avatar.legs.map(() => ({ x: 0, z: 0, yaw: 0 }));
+	const legAngles: LegAngles = { a1: 0, a2: 0, a3: 0 };
+	const gait = spring(); // how much he walks: 0 standing … ~1.15 brisk
+	let march = 0; // stepping on the spot while turning
+	let accel = 0; // smoothed change of speed, for leaning into it
+	let lastSpeed = 0;
+	// standing: weight on one leg or the other (+1 = on his left leg)
+	const weight = spring();
+	let weightTarget = 0.6;
+	let nextWeightShift = 2 + Math.random() * 3;
+	let breathPhase = 0;
 
 	// scripted walks: the companion walking in, the hero walking out of the page
 	type Script = { goal: { x: number; z: number }; speed: number; exit: boolean; done: () => void };
@@ -467,7 +497,7 @@
 			}
 			distance = Math.hypot(goal.x - pos.x, goal.z - pos.z);
 			const gone = script.exit && toScreenPlane(pos.x, pos.z) > view.right + 0.75;
-			const arrived = !script.exit && distance < 0.04 && speed < 0.15;
+			const arrived = !script.exit && distance < 0.06 && speed < 0.15;
 			if (gone || arrived) {
 				const finished = script;
 				script = null;
@@ -547,74 +577,204 @@
 		const off = angleTo(yaw, wantedYaw);
 		const maxTurn = script ? 6 : TURN_SPEED;
 		turnRate = damp(turnRate, clamp(off * 5, -maxTurn, maxTurn), 9, delta);
-		yaw += turnRate * delta;
+		// turn about the planted foot (or between both), not about his centre,
+		// and keep planted feet where they are on the floor (they are released
+		// and step back under him in the next swing)
+		{
+			let px = 0;
+			let pz = 0;
+			let planted = 0;
+			feet.forEach((foot, i) => {
+				if (!foot.stance) return;
+				px += avatar.legs[i].hip.position.x + lock[i].x;
+				pz += foot.anchor + lock[i].z;
+				planted++;
+			});
+			const turn = turnRate * delta;
+			if (planted) {
+				px /= planted;
+				pz /= planted;
+				const s0 = Math.sin(yaw);
+				const c0 = Math.cos(yaw);
+				const s1 = Math.sin(yaw + turn);
+				const c1 = Math.cos(yaw + turn);
+				pos.x += px * c0 + pz * s0 - (px * c1 + pz * s1);
+				pos.z += -px * s0 + pz * c0 - (-px * s1 + pz * c1);
+				const st = Math.sin(turn);
+				const ct = Math.cos(turn);
+				feet.forEach((foot, i) => {
+					if (!foot.stance) return;
+					const qx = avatar.legs[i].hip.position.x + lock[i].x - px;
+					const qz = foot.anchor + lock[i].z - pz;
+					lock[i].x += qx * ct - qz * st - qx;
+					lock[i].z += qx * st + qz * ct - qz;
+					lock[i].yaw -= turn;
+				});
+			}
+			yaw += turn;
+		}
 
 		const top = script ? script.speed : goingHome ? MAX_SPEED * 0.7 : MAX_SPEED;
 		const align = Math.max(0, Math.cos(off)) ** 2;
 		const wantedSpeed = walking ? Math.min(top, distance * 2) * (script?.exit ? Math.max(align, 0.15) : align) : 0;
 		speed = damp(speed, wantedSpeed, wantedSpeed > speed ? 3 : 5, delta);
-		pos.x += Math.sin(yaw) * speed * delta;
-		pos.z += Math.cos(yaw) * speed * delta;
+		accel = damp(accel, (speed - lastSpeed) / Math.max(delta, 1e-4), 6, delta);
+		lastSpeed = speed;
+
+		// --- gait. Slower walking = shorter steps and a slower cadence. Setting
+		// off, the first step is taken with the leg on the side he turns to;
+		// stopping, he finishes the step and brings the feet together.
+		const wantedGait = Math.min(1.15, Math.pow(speed / MAX_SPEED, 0.7)) * motion;
+		if (gait.x < 0.04 && wantedGait > 0.04) {
+			// first step: that leg just lifts off, the other one carries him
+			cycle = off >= 0 ? 0.64 : 0.14;
+			lastAnchor.fill(null);
+		}
+		smoothDamp(gait, wantedGait, wantedGait > gait.x ? 0.32 : 0.26, delta);
+		if (gait.x < 0.002 && wantedGait === 0) gait.x = gait.v = 0;
+		const amount = Math.max(0, gait.x);
+		const stride = STRIDE * amount;
+		let rate = amount > 0.02 ? speed / Math.max(stride, 0.12) : 0;
+		if (wantedGait < amount && amount > 0.03) rate = Math.max(rate, 0.85); // settling step
+		// little steps on the spot when turning while standing
+		let twisted = 0; // how far the planted feet are turned away from under him
+		for (const l of lock) twisted = Math.max(twisted, Math.abs(l.yaw) * 0.25, Math.hypot(l.x, l.z));
+		const stepping =
+			Math.max(clamp(Math.abs(turnRate) * 0.1 - 0.05, 0, 0.3), twisted > 0.07 ? 0.14 : 0) *
+			(1 - Math.min(1, amount * 2)) *
+			motion;
+		march = damp(march, stepping, 6, delta);
+		if (march > 0.01) rate = Math.max(rate, 0.95 * Math.min(1, march / 0.08));
+		cycle += Math.min(rate, 2.2) * delta;
+
+		// --- standing: weight on one leg, the other knee relaxed (contrapposto),
+		// shifting every few seconds; breathing at an uneven pace
+		const still = motion * clamp(1 - amount * 2 - march * 3, 0, 1);
+		if (time > nextWeightShift) {
+			nextWeightShift = time + 4 + Math.random() * 5;
+			if (!gestures.busy && still > 0.9) {
+				const side = Math.sign(weightTarget) || 1;
+				weightTarget = Math.random() < 0.25 ? side * 0.25 : -side * (0.55 + Math.random() * 0.45);
+			}
+		}
+		smoothDamp(weight, weightTarget * still, 0.75, delta);
+		const w = weight.x;
+		breathPhase += delta * Math.PI * 2 * (0.23 + 0.04 * Math.sin(time * 0.13) + 0.02 * Math.sin(time * 0.31));
+		const breath = Math.sin(breathPhase) * still;
+
+		// --- legs: foot paths, then IK; the body height follows the legs
+		const body = gestures.body; // offsets from the previous frame's gesture
+		avatar.legs.forEach((leg, i) => {
+			const foot = footTarget(cycle + (leg.side > 0 ? 0 : 0.5), stride, amount, march, feet[i]);
+			// the free leg: knee forward, heel a little up
+			const free = Math.max(0, -w * leg.side);
+			foot.z += 0.03 * free;
+			foot.y += 0.014 * free;
+			foot.pitch += 0.09 * free;
+		});
+		const pelvis =
+			pelvisHeight(geometry, feet, cycle, stride, amount) -
+			geometry.hipY * (1 - Math.cos(body.kn)) - // squat (gestures)
+			0.006 * Math.abs(w); // sinking into the hip
+
+		// root motion: the planted foot carries the body
+		let progress = 0;
+		let planted = 0;
+		feet.forEach((foot, i) => {
+			const last = lastAnchor[i];
+			if (foot.stance && last !== null) {
+				progress += last - foot.anchor;
+				planted++;
+			}
+			lastAnchor[i] = foot.stance ? foot.anchor : null;
+		});
+		if (planted) progress /= planted;
+		pos.x += Math.sin(yaw) * progress;
+		pos.z += Math.cos(yaw) * progress;
 		avatar.root.position.set(pos.x, 0, pos.z);
 		avatar.root.rotation.y = yaw;
 		shadow.position.x = pos.x;
 		shadow.position.z = pos.z;
 
-		// gait: walking speed, plus little steps when turning on the spot
-		const stepping = clamp(Math.abs(turnRate) * 0.12, 0, 0.3) * motion;
-		amount = damp(amount, Math.max(clamp(speed / (MAX_SPEED * 0.55), 0, 1), stepping), 7, delta);
-		const body = gestures.body; // offsets from the previous frame's gesture
-		cycle += (speed / STRIDE + Math.abs(turnRate) * 0.12) * delta;
-
-		// --- legs from the gait curves (right leg half a cycle ahead)
-		const poses = avatar.legs.map((leg) => {
-			const pose = legPose(cycle + (leg.side > 0 ? 0 : 0.5));
-			leg.hip.rotation.x = -pose.hip * amount - body.kn;
-			leg.knee.rotation.x = pose.knee * amount + body.kn * 2;
-			leg.ankle.rotation.x = -pose.ankle * amount - body.kn;
-			return pose;
+		// pelvis: over the standing leg while walking, over the weight leg when
+		// standing; the legs lean so the feet stay where they are
+		const phase = cycle * Math.PI * 2;
+		const pelvisTwist = -0.06 * amount * Math.cos(phase);
+		const shiftX = 0.022 * amount * Math.sin(phase - 0.3) + 0.03 * w;
+		avatar.figure.position.x = shiftX;
+		avatar.figure.position.y = baseFigureY + pelvis + body.fy;
+		avatar.legs.forEach((leg, i) => {
+			const foot = feet[i];
+			const l = lock[i];
+			// a lifted foot lets go of the floor and swings back under him
+			if (!foot.stance) {
+				const k = 1 - Math.exp(-7 * delta);
+				l.x -= l.x * k;
+				l.z -= l.z * k;
+				l.yaw -= l.yaw * k;
+			}
+			// where the ankle must be, in the leg's own frame: undo the pelvis
+			// shift and twist, and the turn of the leg
+			const hx = leg.hip.position.x;
+			const fx = hx + l.x - shiftX;
+			const fz = foot.z + l.z;
+			const ct = Math.cos(pelvisTwist);
+			const st = Math.sin(pelvisTwist);
+			const dx = fx * ct - fz * st - hx; // figure space, relative to the hip
+			const dz = fx * st + fz * ct;
+			const legYaw = restHipY[i] - pelvisTwist + l.yaw;
+			const cy = Math.cos(legYaw);
+			const sy = Math.sin(legYaw);
+			const lx = dx * cy - dz * sy;
+			const lz = dx * sy + dz * cy;
+			const z = foot.z;
+			foot.z = lz;
+			solveLeg(geometry, foot, pelvis, legAngles);
+			foot.z = z;
+			leg.hip.rotation.x = legAngles.a1;
+			leg.knee.rotation.x = legAngles.a2;
+			leg.ankle.rotation.x = legAngles.a3;
+			const reach = Math.max(0.3, geometry.hipY + pelvis - foot.y);
+			leg.hip.rotation.z = restHipZ[i] + Math.asin(clamp(lx / reach, -0.3, 0.3));
+			leg.hip.rotation.y = legYaw;
 		});
 
-		// --- body: pelvis bobs and rotates with the legs, shoulders counter-rotate,
-		// lean into the walk and into turns. Standing: breathing, weight shift.
-		const still = motion * (1 - amount);
-		const breath = Math.sin(time * 1.5) * still;
-		const pelvisTwist = Math.sin(cycle * Math.PI * 2) * 0.07 * amount;
-		avatar.figure.position.y =
-			baseFigureY + bob(cycle) * 0.016 * amount - 0.012 * amount - 0.82 * (1 - Math.cos(body.kn)) + body.fy;
-		avatar.figure.position.x =
-			Math.sin(cycle * Math.PI * 2) * 0.012 * amount + Math.sin(time * 0.31) * 0.012 * still;
+		// --- body: the shoulders turn against the pelvis; leaning into the
+		// walk, into speeding up and into curves
+		const sway = (Math.sin(time * 0.37) * 0.6 + Math.sin(time * 0.61 + 1) * 0.4) * 0.006 * still;
 		avatar.figure.rotation.y = pelvisTwist;
-		avatar.figure.rotation.z = clamp(-turnRate * speed * 0.05, -0.12, 0.12);
-		avatar.torso.scale.set(1 + breath * 0.008, 1 + breath * 0.01, 1 + breath * 0.012);
-		avatar.torso.rotation.x = 0.06 * amount + bob(cycle) * 0.01 * amount + body.tx;
-		avatar.torso.rotation.z = Math.sin(cycle * Math.PI * 2) * 0.02 * amount + body.tz;
-		avatar.root.rotation.z = Math.sin(time * 0.6) * 0.015 * still;
+		avatar.figure.rotation.z = clamp(-turnRate * speed * 0.05, -0.12, 0.12) + sway;
+		avatar.torso.scale.set(1 + breath * 0.007, 1 + breath * 0.009, 1 + breath * 0.012);
+		const walkPitch =
+			0.045 * amount + clamp(accel * 0.05, -0.06, 0.08) + 0.012 * amount * Math.cos(2 * phase - 0.6);
+		const walkRoll = -0.018 * amount * Math.sin(phase - 0.3) - 0.035 * w;
+		avatar.torso.rotation.x = walkPitch - breath * 0.006 + body.tx;
+		avatar.torso.rotation.z = walkRoll + body.tz;
+		avatar.root.rotation.z = 0;
 
-		// --- arms swing against the leg of the same side, elbows bend more in front
+		// --- arms swing against the leg of the same side, a little behind it;
+		// the elbow bends as the arm comes forward, later still (overlap)
 		avatar.arms.forEach((arm, i) => {
-			const idle = time * 1.5 + i * 0.9;
-			const sameLeg = poses[avatar.legs.findIndex((leg) => leg.side === arm.side)];
-			const swing = (sameLeg.hip - 0.14) * 0.75 * amount; // leg forward -> arm back
-			const forward = Math.max(0, -swing);
 			const r = rest[i];
+			const legPhase = cycle + (arm.side > 0 ? 0 : 0.5);
+			const swing = Math.cos(Math.PI * 2 * (legPhase - 0.06)); // +1 = arm back
+			const fold = (1 + Math.cos(Math.PI * 2 * (legPhase - 0.64))) / 2;
+			const idle = time + i * 2.1;
+			const drift = (Math.sin(idle * 0.53) * 0.6 + Math.sin(idle * 0.29 + 1.3) * 0.4) * still;
 			arm.shoulder.rotation.set(
-				r.shoulder.x + Math.sin(idle) * 0.04 * still + swing,
+				r.shoulder.x + amount * (0.24 * swing - 0.05) + drift * 0.03,
 				r.shoulder.y,
-				r.shoulder.z + Math.sin(idle * 0.7) * 0.03 * still + arm.side * 0.04 * amount
+				r.shoulder.z + arm.side * (0.05 * amount + 0.012 * breath + 0.01 * drift + 0.02 * Math.max(0, w * arm.side))
 			);
-			arm.elbow.rotation.set(
-				r.elbow.x + Math.sin(idle + 0.5) * 0.05 * still - (0.2 + forward * 1.1) * amount,
-				r.elbow.y,
-				r.elbow.z
-			);
+			arm.elbow.rotation.set(r.elbow.x - amount * (0.18 + 0.3 * fold) + drift * 0.04, r.elbow.y, r.elbow.z);
 			arm.wrist.rotation.copy(r.wrist);
 		});
 		gestures.apply(avatar, delta);
 
 		// --- look: at the hovered control or the pointer, from his head's position
 		// on screen; while scrolling he glances along; with nothing to look at,
-		// back at the visitor
+		// back at the visitor. Turning, the head leads, then the torso, then
+		// the hips and feet.
 		let lookYaw = 0;
 		let lookPitch = scrollPulse * 0.25; // scrolling down: glance down
 		const headX = f.x;
@@ -629,18 +789,24 @@
 		if (lookAtX !== null && idleTime < 12) {
 			const reach = CAMERA_Z * f.scale; // pixels to the viewer, as an angle reference
 			const worldAngle = Math.atan2(lookAtX - headX, reach * 0.7);
-			lookYaw = clamp(angleTo(yaw, worldAngle * 1.3), -0.75, 0.75) * (1 - amount * 0.55);
+			lookYaw = clamp(angleTo(yaw, worldAngle * 1.3), -0.75, 0.75) * (1 - amount * 0.5);
 			lookPitch += clamp(Math.atan2(headY - lookAtY, reach * 0.8) * -1, -0.35, 0.35) * (1 - amount * 0.5);
 		} else {
 			// nobody around: look back at the visitor, with a slow glance now and then
-			lookYaw = angleTo(yaw, 0) * 0.6 + Math.sin(time * 0.23) * 0.25 * motion;
+			lookYaw = angleTo(yaw, 0) * 0.6 + (Math.sin(time * 0.23) * 0.7 + Math.sin(time * 0.11 + 2) * 0.3) * 0.25 * motion;
 		}
-		lookYaw -= pelvisTwist;
-		headYaw = damp(headYaw, lookYaw, 3.5, delta);
-		headPitch = damp(headPitch, lookPitch - bob(cycle) * 0.012 * amount, 3.5, delta);
-		torsoYaw = damp(torsoYaw, lookYaw * 0.25 - pelvisTwist * 1.6, 3.5, delta);
-		avatar.head.rotation.set(headPitch + body.hx, headYaw + body.hy, body.hz);
-		avatar.torso.rotation.y = torsoYaw + body.ty;
+		const lead = clamp(off, -0.7, 0.7) * motion;
+		smoothDamp(headYaw, clamp(lookYaw + lead * 0.6, -0.9, 0.9), 0.15, delta);
+		smoothDamp(headPitch, lookPitch, 0.2, delta);
+		smoothDamp(torsoYaw, lookYaw * 0.25 + lead * 0.3, 0.45, delta);
+		// shoulders against the pelvis; the head is kept steady against both
+		const counter = -pelvisTwist * 1.6;
+		avatar.torso.rotation.y = torsoYaw.x + counter + body.ty;
+		avatar.head.rotation.set(
+			headPitch.x - walkPitch * 0.7 + breath * 0.004 + body.hx,
+			headYaw.x - torsoYaw.x - counter - pelvisTwist + body.hy,
+			-walkRoll * 0.7 + body.hz
+		);
 	});
 </script>
 

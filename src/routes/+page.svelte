@@ -113,10 +113,11 @@
 				<CarouselPrevious />
 			</Carousel> -->
 
-			<div class="avatar" bind:this={home}>
+			<!-- the canvas reaches beyond this box (room for raised arms); pointer
+			     input is taken by the box itself -->
+			<div class="avatar" class:walk bind:this={home} data-avatar-stage>
 				<div
 					class="avatar-stage"
-					data-avatar-stage
 					class:walk
 					role="img"
 					aria-label={translate(avatarLabel, $language)}
@@ -139,10 +140,30 @@
 		height: min(560px, 52vh);
 	}
 
-	.avatar-stage {
-		width: 100%;
-		height: 100%;
+	.avatar:not(.walk) {
+		position: relative;
 		cursor: grab;
+		touch-action: pan-y;
+	}
+
+	.avatar:not(.walk):active {
+		cursor: grabbing;
+	}
+
+	/* standing figure: the canvas is wider and a bit taller than the box, so a
+	   waving hand is not cut off; it lets clicks through to the page */
+	.avatar-stage:not(.walk) {
+		position: absolute;
+		left: -55%;
+		right: -55%;
+		top: -10%;
+		bottom: 0;
+		pointer-events: none;
+	}
+
+	.avatar-stage {
+		width: auto;
+		height: auto;
 		touch-action: pan-y;
 		animation: avatar-in 1.2s ease-out both;
 	}
