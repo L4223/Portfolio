@@ -2,7 +2,7 @@
 
 Mein persönliches Portfolio: Projekte, Skills, Berufserfahrung, Ausbildung und Lebenslauf – zweisprachig (Deutsch/Englisch), mit 3D-Avatar und Dark Mode.
 
-**Live:** [portfolio-dbw3.onrender.com](https://portfolio-dbw3.onrender.com)
+**Live:** [portfolio.laskno2.workers.dev](https://portfolio.laskno2.workers.dev)
 
 ![Projektübersicht mit Filter nach Technologien](docs/screenshots/projects.jpg)
 

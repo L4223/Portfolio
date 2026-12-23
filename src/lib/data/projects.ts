@@ -52,7 +52,7 @@ const items: Array<LocalizedProject> = [
 		logo: Assets.FlutDigital,
 		period: { from: new Date(2025, 8, 29), to: new Date(2025, 9, 31) },
 		links: [
-			live('https://flut-digital.onrender.com', { de: 'Live-Seite', en: 'Live site' }),
+			live('https://flut-digital.laskno2.workers.dev', { de: 'Live-Seite', en: 'Live site' }),
 			github('Flut.digital')
 		],
 		skillSlugs: ['nextjs', 'reactjs', 'ts', 'tailwind', 'threejs', 'firebase', 'ai'],
@@ -63,7 +63,7 @@ const items: Array<LocalizedProject> = [
 		description: {
 			de: `
 			<p class="lead">Flut.digital ist mein Übungsprojekt für Webentwicklung und Brand Design: Ich habe eine fiktive Digitalagentur für Webdesign, KI-Integrationen und 3D/AR-Erlebnisse erfunden und für sie Marke und Website von Grund auf gebaut. Agentur und Inhalte sind ausgedacht, die Technik ist echt.</p>
-			${callout('<a href="https://flut-digital.onrender.com" target="_blank" rel="noopener">→ Live-Seite öffnen</a><span>flut-digital.onrender.com – inklusive funktionierendem KI-Chat</span>')}
+			${callout('<a href="https://flut-digital.laskno2.workers.dev" target="_blank" rel="noopener">→ Live-Seite öffnen</a><span>flut-digital.laskno2.workers.dev – inklusive funktionierendem KI-Chat</span>')}
 			${figure('flut-digital/home.jpg', 'Startseite mit animierter Wellen- und Punktwolken-Szene')}
 			<h2>Highlights</h2>
 			<ul>
@@ -95,7 +95,7 @@ const items: Array<LocalizedProject> = [
 			`,
 			en: `
 			<p class="lead">Flut.digital is my practice project for web development and brand design: I invented a fictional digital agency for web design, AI integrations and 3D/AR experiences and built its brand and website from scratch. The agency and its content are made up, the tech is real.</p>
-			${callout('<a href="https://flut-digital.onrender.com" target="_blank" rel="noopener">→ Open the live site</a><span>flut-digital.onrender.com – including the working AI chat</span>')}
+			${callout('<a href="https://flut-digital.laskno2.workers.dev" target="_blank" rel="noopener">→ Open the live site</a><span>flut-digital.laskno2.workers.dev – including the working AI chat</span>')}
 			${figure('flut-digital/home.jpg', 'Home page with animated wave and point-cloud scene')}
 			<h2>Highlights</h2>
 			<ul>
@@ -203,7 +203,7 @@ const items: Array<LocalizedProject> = [
 		logo: Assets.Svelte,
 		period: { from: new Date(2025, 1, 14), to: new Date(2025, 3, 30) },
 		links: [
-			{ to: 'https://portfolio-dbw3.onrender.com', label: { de: 'Live', en: 'Live' } },
+			{ to: 'https://portfolio.laskno2.workers.dev', label: { de: 'Live', en: 'Live' } },
 			github('Portfolio')
 		],
 		skillSlugs: ['svelte', 'ts', 'tailwind', 'threejs'],
