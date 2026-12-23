@@ -379,14 +379,14 @@ for f in body:
     c = centre_of(f)
     if armW[f].mean() > 0.6 and along_arm(c) > SLEEVE - 0.035:
         arm_faces.append(f)
-    elif c[1] + 0.5 * (c[2] - 0.06) > 1.545 - 0.045 and abs(c[0]) < 0.13 and visible(f):  # down to just below the collar
+    elif c[1] + 0.5 * (c[2] - 0.06) > 1.545 - 0.045 and abs(c[0]) < 0.118 and visible(f):  # down to just below the collar
         head_faces.append(f)
 
 headP = smooth(bodyP, head_faces, 2, 0.4)
 # the skin under the tee lies a little deeper, so it never pokes through
 for i in {i for f in head_faces for i in f}:
     under = neckline(math.atan2(headP[i][0], headP[i][2] - NECK.z)) - headP[i][1]
-    headP[i] -= bn[i] * 0.014 * float(smoothstep(-0.004, 0.012, under))
+    headP[i] -= bn[i] * 0.022 * float(smoothstep(-0.002, 0.014, under))
 # a friendly face: the corners of the mouth a little up
 for sx in (-1, 1):
     d = headP - np.array((sx * 0.028, 1.652, 0.125))
@@ -421,95 +421,139 @@ decimate(hands, 760, False)
 
 # ------------------------------------------------------------------- tee
 
-# cut from the whole body: the suit that comes with the base mesh has a wide,
-# open neck
-cloth = [f for f in body if W[f][:, B["head"]].mean() < 0.98 and np.mean([P[k][1] for k in f]) > 0.7 and np.mean([P[k][1] for k in f]) < 1.62]
-T = smooth(P, cloth, 8, 0.5)
-n = normals(T, cloth)
+class Drape:
+    """
+    Cloth stretched over the body: on every height the outline is the convex
+    hull of the body there, so it spans hollows (between the chest muscles,
+    the buttocks, along the spine) in one smooth curve. Below `fall` it hangs
+    straight down from the widest point above.
+    """
+
+    STEP = 0.02
+    BINS = 72
+
+    def __init__(self, points, ids, low, high, fall=None, blur=3):
+        self.levels = np.arange(low, high + 1e-6, self.STEP)
+        phi = np.arange(self.BINS) / self.BINS * math.tau
+        around = np.c_[np.sin(phi), np.cos(phi)]
+        q = points[ids]
+        grid = []
+        for h in self.levels:
+            near = q[np.abs(q[:, 1] - h) < 0.016]
+            support = (near[:, [0, 2]] @ around.T).max(0)
+            turn = np.cos(phi[:, None] - phi[None, :])
+            grid.append(np.where(turn > 0.05, support[None, :] / np.maximum(turn, 0.05), 9).min(1))
+        grid = np.array(grid)
+        for _ in range(blur):  # no edges from one height to the next
+            grid = (np.vstack([grid[:1], grid[:-1]]) + 2 * grid + np.vstack([grid[1:], grid[-1:]])) / 4
+        if fall:
+            for l in range(len(grid) - 2, -1, -1):
+                if self.levels[l] < fall:
+                    grid[l] = np.maximum(grid[l], grid[l + 1] * 0.998)
+        self.grid = grid
+
+    def __call__(self, a, h):
+        u = (a % math.tau) / math.tau * self.BINS
+        b, f = int(u), u - int(u)
+        v = float(np.clip((h - self.levels[0]) / self.STEP, 0, len(self.levels) - 1.001))
+        l, g = int(v), v - int(v)
+        row = self.grid[l] * (1 - g) + self.grid[l + 1] * g
+        return row[b % self.BINS] * (1 - f) + row[(b + 1) % self.BINS] * f
+
+
+# The tee is not the body's skin moved outwards (muscles would show), but three
+# plain shapes melted into one: a tube for the trunk, the smoothed shoulders
+# and two sleeves.
 y = P[:, 1]
-arm = smoothstep(0.35, 0.75, armW)
-
-# the cloth hangs: below the chest it falls straight down from the widest
-# point above it (per direction around the body) instead of following the waist
-CHEST = 1.4
 AXIS_Z = 0.0
-BINS = 48
-levels = np.arange(0.84, CHEST + 0.02, 0.02)
-torso_ids = [i for i in {i for f in cloth for i in f} if armW[i] < 0.25 and 0.82 < y[i] < CHEST + 0.02]
-angle = np.arctan2(T[:, 0], T[:, 2] - AXIS_Z)
-radius = np.hypot(T[:, 0], T[:, 2] - AXIS_Z)
-grid = np.zeros((len(levels), BINS))
-count = np.zeros_like(grid)
-for i in torso_ids:
-    a = int((angle[i] + math.pi) / math.tau * BINS) % BINS
-    l = int(np.clip(round((y[i] - levels[0]) / 0.02), 0, len(levels) - 1))
-    grid[l, a] += radius[i]
-    count[l, a] += 1
-grid /= np.maximum(count, 1)  # the mean: fine details do not push the cloth out
-for _ in range(6):  # fill directions without a vertex
-    empty = grid == 0
-    grid[empty] = np.maximum(np.roll(grid, 1, 1), np.roll(grid, -1, 1))[empty]
-for _ in range(5):
-    side = (np.roll(grid, 1, 1) + 2 * grid + np.roll(grid, -1, 1)) / 4
-    grid = (np.vstack([side[:1], side[:-1]]) + 2 * side + np.vstack([side[1:], side[-1:]])) / 4
-for l in range(len(levels) - 2, -1, -1):
-    grid[l] = np.maximum(grid[l], grid[l + 1] * 0.997)
-for _ in range(3):
-    grid = (np.roll(grid, 1, 1) + 2 * grid + np.roll(grid, -1, 1)) / 4
+body_ids = np.array(sorted({i for f in body for i in f}))
+soft = smooth(P, body, 14, 0.6)
+trunk_ids = [i for i in body_ids if armW[i] < 0.5 and abs(P[i][0]) < 0.19 and 0.8 < y[i] < 1.5]
+hang = Drape(soft, trunk_ids, 0.82, 1.46, fall=1.33, blur=8)
+
+SIDES = 40
+rings = []
+for h in np.arange(0.82, 1.4601, 0.02):
+    low = float(smoothstep(1.25, 0.9, h))
+    ease = (0.016 + 0.008 * low) * float(smoothstep(1.5, 1.38, h))
+    ring = []
+    for q in range(SIDES):
+        a = q / SIDES * math.tau
+        rr = hang(a, h) + ease + 0.004 * low * math.sin(5 * a + 0.6)
+        rr *= 1 - 0.3 * float(smoothstep(1.36, 1.47, h))  # closes like a dome under the shoulders
+        ring.append([math.sin(a) * rr, h, AXIS_Z + math.cos(a) * rr])
+    rings.append(ring)
 
 
-def hang(a, h):
-    u = (a + math.pi) / math.tau * BINS - 0.5
-    b0, f = int(math.floor(u)), u - math.floor(u)
-    v = float(np.clip((h - levels[0]) / 0.02, 0, len(levels) - 1.001))
-    l, g = int(v), v - int(v)
-    row = grid[l] * (1 - g) + grid[l + 1] * g
-    return row[b0 % BINS] * (1 - f) + row[(b0 + 1) % BINS] * f
+def tube(rings):
+    m = len(rings[0])
+    faces = [[q * m + e, q * m + (e + 1) % m, (q + 1) * m + (e + 1) % m, (q + 1) * m + e] for q in range(len(rings) - 1) for e in range(m)]
+    return np.array([p for ring in rings for p in ring]), faces + [list(range(m))[::-1], [(len(rings) - 1) * m + e for e in range(m)]]
 
 
-T += n * (0.012 * (1 - arm) + 0.01 * arm)[:, None]
-for i in {i for f in cloth for i in f}:
-    if arm[i] < 0.5 and y[i] < CHEST:
-        k = float(smoothstep(CHEST + 0.01, CHEST - 0.07, y[i])) * (1 - 2 * arm[i])
-        low = float(smoothstep(1.25, 0.9, y[i]))
-        # a few soft folds towards the hem
-        fold = 0.007 * low * math.sin(angle[i] * 7 + 0.6) + 0.004 * low * math.sin(angle[i] * 3 + 2)
-        want = hang(angle[i], y[i]) + 0.016 + 0.006 * low + fold
-        now = math.hypot(T[i][0], T[i][2] - AXIS_Z)
-        m = (now * (1 - k) + want * k) / now
-        T[i][0] *= m
-        T[i][2] = AXIS_Z + (T[i][2] - AXIS_Z) * m
-    elif arm[i] >= 0.5:
-        # sleeve: a wide tube, open at the end
-        o, a = shoulders["L" if T[i][0] > 0 else "R"]
-        t = (Vector(T[i]) - o).dot(a)
-        c = o + a * t
-        d = Vector(T[i]) - c
-        tube = float(np.interp(t, [0.02, 0.1, SLEEVE, SLEEVE + 0.08], [0.0, 0.07, 0.08, 0.082]))
-        k = float(smoothstep(0.03, 0.11, t)) * 0.85
-        if d.length > 0:
-            T[i] = np.array(c + d * ((d.length * (1 - k) + max(tube, d.length) * k) / d.length))
-T = smooth(T, cloth, 4, 0.5)
-# the chest and the armpits: no muscles showing through
-T = smooth(T, cloth, 26, 0.6, smoothstep(1.1, 1.2, y) * smoothstep(1.5, 1.4, y) * (1 - arm))
+def melt(name, pieces, rounds):
+    """closed shapes -> one smooth skin"""
+    bm = bmesh.new()
+    for o in pieces:
+        bm.from_mesh(o.data)
+        bpy.data.objects.remove(o)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new(name, me)
+    collection.objects.link(o)
+    mod = o.modifiers.new("melt", "REMESH")
+    mod.mode = "VOXEL"
+    mod.voxel_size = 0.009
+    mod = o.modifiers.new("soft", "SMOOTH")
+    mod.factor = 0.5
+    mod.iterations = rounds
+    apply(o)
+    return o
 
-tee_faces = []
-for f in cloth:
-    c = np.mean([P[i] for i in f], 0)
-    a = armW[f].mean()
-    if a > 0.5 and along_arm(c) > SLEEVE + 0.05:
-        continue
-    if c[1] < 0.82 and a < 0.5:
-        continue
-    if c[1] < 0.9 and math.hypot(c[0], c[2]) < 0.06:
-        continue  # between the legs
-    t = np.mean([T[i] for i in f], 0)
-    if a < 0.3 and t[1] > neckline(math.atan2(t[0], t[2] - NECK.z)):
-        continue
-    tee_faces.append(f)
-tee = make("tee", T, tee_faces)
-decimate(tee, 700, True)
-cut(tee, (0, 0.885, 0), (0, -1, 0))
+
+pieces = [make("trunk", *tube(rings))]
+for s in "RL":
+    o, a = shoulders[s]
+    u = a.cross(Vector((0, 0, 1))).normalized()
+    v = Vector((0, 0, 1))
+    rings = []
+    for t, rr in ((0.0, 0.042), (0.05, 0.06), (0.1, 0.07), (0.16, 0.076), (SLEEVE + 0.04, 0.08)):
+        rings.append([list(o + a * t + (u * math.cos(q / 16 * math.tau) + v * math.sin(q / 16 * math.tau)) * rr) for q in range(16)])
+    pieces.append(make(f"sleeve{s}", *tube(rings)))
+upper = soft + normals(soft, body) * 0.011
+yoke = make("yoke", upper, body)
+cut(yoke, (0, 1.4, 0), (0, -1, 0), True)
+cut(yoke, (0, 1.61, 0), (0, 1, 0), True)
+bm = bmesh.new()
+bm.from_mesh(yoke.data)
+for s in "RL":
+    o, a = shoulders[s]
+    r_ = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=to_blender(o + a * 0.1), plane_no=to_blender(a), clear_outer=True)
+    bmesh.ops.contextual_create(bm, geom=[e for e in r_["geom_cut"] if isinstance(e, bmesh.types.BMEdge)])
+bm.to_mesh(yoke.data)
+bm.free()
+pieces.append(yoke)
+
+tee = melt("tee", pieces, 34)
+# the smooth cloth, for the collar
+melted = np.array([from_blender(v.co) for v in tee.data.vertices])
+tee_tree = BVHTree.FromPolygons([Vector(p) for p in melted], [list(p.vertices) for p in tee.data.polygons])
+
+# neck opening, hem and sleeve ends
+bm = bmesh.new()
+bm.from_mesh(tee.data)
+gone = []
+for f in bm.faces:
+    c = from_blender(f.calc_center_median())
+    if math.hypot(c[0], c[2] - NECK.z) < 0.16 and c[1] > neckline(math.atan2(c[0], c[2] - NECK.z)):
+        gone.append(f)
+bmesh.ops.delete(bm, geom=gone, context="FACES")
+bm.to_mesh(tee.data)
+bm.free()
+decimate(tee, 640, True)
+cut(tee, (0, 0.875, 0), (0, -1, 0))
 for s in "RL":
     # only this arm: the plane of one sleeve would also cut the other side
     o, a = shoulders[s]
@@ -524,7 +568,6 @@ for s in "RL":
     bm.free()
 
 # the ribbed collar: a band along that edge, hugging the neck
-tee_tree = BVHTree.FromPolygons([Vector(p) for p in T], cloth)
 rows = [(-0.016, 0.0035), (-0.006, 0.0065), (0.009, 0.0055), (0.011, -0.004)]  # height from the edge, off the cloth
 RING = 20
 pts, faces = np.zeros((len(rows), RING, 3)), []
@@ -551,31 +594,34 @@ collar = make("collar", pts.reshape(-1, 3), faces)
 
 # -------------------------------------------------------------- trousers
 
+# Built like the tee: a seat (the hull of the hips, so no buttocks show) and two
+# straight legs, melted together.
 tights = groups["helper-tights"]
-L = P.copy()
-L = smooth(L, tights, 10, 0.5)
-n = normals(L, tights)
-L += n * (0.008 + 0.007 * smoothstep(0.9, 0.7, y))[:, None]
-hip_y = REST["hipL"].y
-for i in range(len(L)):
-    if L[i][1] > 0.86 or armW[i] > 0.1:
-        continue
-    s = "L" if L[i][0] > 0 else "R"
+hip_ids = [i for i in {i for f in tights for i in f} if armW[i] < 0.1 and 0.78 < y[i] < 1.04]
+seat = Drape(smooth(P, tights, 8, 0.5), hip_ids, 0.82, 1.02, blur=3)
+rings = []
+for h in np.arange(0.83, 1.0001, 0.02):
+    pull = 1 - 0.22 * float(smoothstep(0.89, 0.83, h))  # rounded towards the crotch
+    ring = []
+    for q in range(SIDES):
+        a = q / SIDES * math.tau
+        rr = (seat(a, h) + 0.003) * pull
+        ring.append([math.sin(a) * rr, h, math.cos(a) * rr])
+    rings.append(ring)
+pieces = [make("seat", *tube(rings))]
+for s in "RL":
     a, b = Vector(REST[f"hip{s}"]), Vector(REST[f"ankle{s}"])
-    t = (a.y - L[i][1]) / (a.y - b.y)
-    c = a.lerp(b, min(t, 1.05))
-    # straight cut: a loose tube from the lower thigh down, cloth breaks over the shoe
-    yy = L[i][1]
-    k = 0.8 * float(smoothstep(0.7, 0.42, yy))
-    tube = float(np.interp(yy, [0.05, 0.12, 0.3, 0.48, 0.62, 0.75], [0.076, 0.071, 0.073, 0.077, 0.087, 0.098]))
-    cz = float(np.interp(yy, [0.05, 0.12, 0.3, 0.5, 0.7], [-0.004, -0.004, -0.008, 0.002, 0.004]))
-    dx, dz = L[i][0] - c.x, L[i][2] - cz
-    r = math.hypot(dx, dz) or 1
-    m = (r * (1 - k) + tube * k) / r
-    L[i][0] = c.x + dx * m
-    L[i][2] = cz + dz * m
-leg_faces = [f for f in tights if np.mean([P[i][1] for i in f]) < 1.02 and armW[f].mean() < 0.3 and np.mean([P[i][1] for i in f]) > 0.035]
-trousers = make("trousers", L, leg_faces)
+    rings = []
+    for h in np.arange(0.0, 0.9001, 0.03):
+        c = a.lerp(b, (a.y - h) / (a.y - b.y))
+        rx = float(np.interp(h, [0.05, 0.12, 0.3, 0.48, 0.62, 0.78, 0.86], [0.079, 0.074, 0.075, 0.078, 0.083, 0.086, 0.084]))
+        cz = float(np.interp(h, [0.05, 0.12, 0.3, 0.5, 0.7, 0.86], [-0.004, -0.004, -0.008, 0.002, 0.006, 0.01]))
+        rz = rx * float(np.interp(h, [0.5, 0.8], [1, 1.04]))
+        c.x *= 1 - 0.2 * float(smoothstep(0.4, 0.86, h))  # thighs closer together, inside the hem
+        rings.append([[c.x + math.sin(q / 24 * math.tau) * rx, h, cz + math.cos(q / 24 * math.tau) * rz] for q in range(24)])
+    pieces.append(make(f"leg{s}", *tube(rings)))
+trousers = melt("trousers", pieces, 14)
+print("LEGS hip", [round(v, 3) for v in REST["hipL"]], "ankle", [round(v, 3) for v in REST["ankleL"]])
 decimate(trousers, 760, True)
 cut(trousers, (0, 0.96, 0), (0, 1, 0))
 cut(trousers, (0, 0.062, 0), (0, -1, 0.32))
