@@ -6,6 +6,7 @@
 		"dev": "vite dev",
 		"build": "vite build && node -e \"require('fs').copyFileSync('build/index.html','build/404.html')\"",
 		"preview": "vite preview",
+		"deploy:cloudflare": "npm run build && npx wrangler deploy",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"format": "prettier --write .",

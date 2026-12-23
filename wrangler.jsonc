@@ -1,0 +1,11 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "portfolio",
+	"compatibility_date": "2026-12-01",
+	// static files only, no server code: requests are free and never cold
+	"assets": {
+		"directory": "./build",
+		// the site is a single-page app: unknown paths load index.html
+		"not_found_handling": "single-page-application"
+	}
+}
