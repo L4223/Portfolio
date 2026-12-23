@@ -69,11 +69,11 @@
 		tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
 	});
 
-	// he comes running in first, then the speech bubble appears
+	// he walks in first, then the speech bubble appears
 	let arrived = $state(false);
 	$effect(() => {
 		if (!$companionVisible) return;
-		const timer = setTimeout(() => (arrived = true), 1000);
+		const timer = setTimeout(() => (arrived = true), 1700);
 		return () => {
 			clearTimeout(timer);
 			arrived = false;
@@ -313,6 +313,7 @@
 	.chat-launcher.waiting {
 		opacity: 0;
 		transform: translateY(6px);
+		transition: none;
 	}
 
 	/* same surface and border as the button, also while hovered */

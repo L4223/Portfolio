@@ -24,7 +24,7 @@
 		smoothDamp,
 		solveLeg,
 		spring,
-		strideLength,
+		STRIDE,
 		type Foot,
 		type LegAngles
 	} from './gait';
@@ -76,7 +76,6 @@
 	const Z_FAR = -2.6; // furthest away
 	const DEPTH_PER_UNIT = 1.4; // pointer height above his centre -> distance back
 	const MAX_SPEED = 1.25; // units per second
-	const RUN_SPEED = 3.3;
 	const TURN_SPEED = 3.2; // max. turning speed, rad/s
 	const RETURN_AFTER = 8; // seconds without pointer movement -> walk back home
 
@@ -347,7 +346,6 @@
 	const legTurn = new Quaternion();
 	const solved = newFoot();
 	const gait = spring(); // how much he walks: 0 standing … ~1.15 brisk
-	const run = spring(); // 0 = walking, 1 = running (page changes only)
 	let march = 0; // stepping on the spot while turning
 	let accel = 0; // smoothed change of speed, for leaning into it
 	let lastSpeed = 0;
@@ -357,12 +355,15 @@
 	let nextWeightShift = 2 + Math.random() * 3;
 	let breathPhase = 0;
 
-	// scripted ways: the companion running in, the hero running out of the page
-	type Script = { goal: { x: number; z: number }; speed: number; exit: boolean; run?: boolean; done: () => void };
+	// scripted walks: the companion walking in, the hero walking out of the page
+	type Script = { goal: { x: number; z: number }; speed: number; exit: boolean; done: () => void };
 	let script: Script | null = null;
 	let entering = false;
 
-	/** run out of the page to the right; resolves when gone (or after a while) */
+	/**
+	 * Leave the page: he turns and strolls off to the right at his normal pace
+	 * and fades out on the way, so nobody has to wait until he is at the edge.
+	 */
 	export function exit(): Promise<void> {
 		if (reducedMotion || !view.ready) return Promise.resolve();
 		return new Promise((resolve) => {
@@ -370,9 +371,12 @@
 				clearTimeout(timer);
 				resolve();
 			};
-			const timer = setTimeout(finish, 1600);
+			const timer = setTimeout(finish, 1250);
+			const canvas = renderer.domElement;
+			canvas.style.transition = 'opacity 0.55s ease-in 0.65s';
+			canvas.style.opacity = '0';
 			gestures.stop();
-			script = { goal: { x: 0, z: 0 }, speed: RUN_SPEED, exit: true, run: true, done: finish };
+			script = { goal: { x: 0, z: 0 }, speed: MAX_SPEED, exit: true, done: finish };
 		});
 	}
 
@@ -547,18 +551,14 @@
 		let goal = { x: pos.x, z: pos.z };
 		let distance = 0;
 		if (entering && view.ready) {
-			// come running from outside the right edge and slow down at the spot
+			// start just outside the right edge, facing left, and walk to the spot
 			entering = false;
-			pos.x = view.right + 1.5;
-			speed = lastSpeed = RUN_SPEED;
-			gait.x = 1.15;
-			run.x = 1;
+			pos.x = view.right + 0.9;
 			yaw = -Math.PI / 2;
 			script = {
 				goal: { x: 0, z: 0 },
-				speed: RUN_SPEED,
+				speed: 1.15,
 				exit: false,
-				run: true,
 				done: () => setTimeout(() => wave(), 250)
 			};
 		}
@@ -571,8 +571,10 @@
 				goal = { ...script.goal };
 			}
 			distance = Math.hypot(goal.x - pos.x, goal.z - pos.z);
-			const gone = script.exit && toScreenPlane(pos.x, pos.z) > view.right + 0.65;
-			const arrived = !script.exit && distance < 0.06 && speed < 0.15;
+			const gone = script.exit && toScreenPlane(pos.x, pos.z) > view.right + 0.75;
+			// there, or just past it: no turning round for the last few centimetres
+			const ahead = (goal.x - pos.x) * Math.sin(yaw) + (goal.z - pos.z) * Math.cos(yaw);
+			const arrived = !script.exit && ((distance < 0.06 && speed < 0.15) || (distance < 0.25 && ahead < 0.03));
 			if (gone || arrived) {
 				const finished = script;
 				script = null;
@@ -619,8 +621,8 @@
 			}
 		} else {
 			walking = false;
-			pos.x = damp(pos.x, 0, 4, delta);
-			pos.z = damp(pos.z, 0, 4, delta);
+			pos.x = damp(pos.x, 0, 2.5, delta);
+			pos.z = damp(pos.z, 0, 2.5, delta);
 		}
 
 		// --- attention: hovering a control for a moment -> he points at it
@@ -650,8 +652,8 @@
 			wantedYaw = spin + base + clamp(towards * 0.4, companion ? -0.4 : -0.35, companion ? 0.5 : 0.35);
 		}
 		const off = angleTo(yaw, wantedYaw);
-		const maxTurn = script?.run ? 10 : script ? 6 : TURN_SPEED;
-		turnRate = damp(turnRate, clamp(off * (script?.run ? 8 : 5), -maxTurn, maxTurn), script?.run ? 14 : 9, delta);
+		const maxTurn = script ? 6 : TURN_SPEED;
+		turnRate = damp(turnRate, clamp(off * 5, -maxTurn, maxTurn), 9, delta);
 		// turn about the planted foot (or between both), not about his centre,
 		// and keep planted feet where they are on the floor (they are released
 		// and step back under him in the next swing)
@@ -691,8 +693,8 @@
 
 		const top = script ? script.speed : goingHome ? MAX_SPEED * 0.7 : MAX_SPEED;
 		const align = Math.max(0, Math.cos(off)) ** 2;
-		const wantedSpeed = walking ? Math.min(top, distance * (script?.run ? 4.2 : 2)) * (script?.exit ? Math.max(align, 0.15) : align) : 0;
-		speed = damp(speed, wantedSpeed, wantedSpeed > speed ? (script?.run ? 5 : 3) : script?.run ? 9 : 5, delta);
+		const wantedSpeed = walking ? Math.min(top, distance * 2) * (script?.exit ? Math.max(align, 0.15) : align) : 0;
+		speed = damp(speed, wantedSpeed, wantedSpeed > speed ? 3 : 5, delta);
 		accel = damp(accel, (speed - lastSpeed) / Math.max(delta, 1e-4), 6, delta);
 		lastSpeed = speed;
 
@@ -708,10 +710,7 @@
 		smoothDamp(gait, wantedGait, wantedGait > gait.x ? 0.32 : 0.26, delta);
 		if (gait.x < 0.002 && wantedGait === 0) gait.x = gait.v = 0;
 		const amount = Math.max(0, gait.x);
-		smoothDamp(run, script?.run ? clamp((speed - 1.5) / 0.9, 0, 1) * motion : 0, 0.14, delta);
-		if (run.x < 0.002 && run.v <= 0) run.x = run.v = 0;
-		const running = clamp(run.x, 0, 1);
-		const stride = strideLength(running) * amount;
+		const stride = STRIDE * amount;
 		let rate = amount > 0.02 ? speed / Math.max(stride, 0.12) : 0;
 		if (wantedGait < amount && amount > 0.03) rate = Math.max(rate, 0.85); // settling step
 		// little steps on the spot when turning while standing
@@ -725,8 +724,7 @@
 			motion;
 		march = damp(march, stepping, 6, delta);
 		if (march > 0.01) rate = Math.max(rate, 0.95 * Math.min(1, march / 0.08));
-		rate = Math.min(rate, 2.2);
-		cycle += rate * delta;
+		cycle += Math.min(rate, 2.2) * delta;
 
 		// --- standing: weight on one leg, the other knee relaxed (contrapposto),
 		// shifting every few seconds; breathing at an uneven pace
@@ -746,7 +744,7 @@
 		// --- legs: foot paths, then IK; the body height follows the legs
 		const body = gestures.body; // offsets from the previous frame's gesture
 		avatar.legs.forEach((leg, i) => {
-			const foot = footTarget(geometry, cycle + (leg.side > 0 ? 0 : 0.5), stride, amount, march, running, feet[i]);
+			const foot = footTarget(geometry, cycle + (leg.side > 0 ? 0 : 0.5), stride, amount, march, feet[i]);
 			// the free leg: knee forward, heel a little up
 			const free = Math.max(0, -w * leg.side);
 			foot.z += 0.03 * free;
@@ -757,7 +755,7 @@
 			foot.pitch += 0.55 * Math.min(1, body.fy * 7);
 		});
 		const pelvis =
-			pelvisHeight(geometry, feet, cycle, stride, amount, running) -
+			pelvisHeight(geometry, feet, cycle, stride, amount) -
 			geometry.hipY * (1 - Math.cos(body.kn)) - // squat (gestures)
 			0.006 * Math.abs(w); // sinking into the hip
 
@@ -773,7 +771,6 @@
 			return last - foot.anchor;
 		});
 		if (planted) progress /= planted;
-		else progress = rate * stride * delta; // both feet in the air: he flies on
 		// both feet down while the steps get longer or shorter: each one still
 		// stays exactly where it is
 		carried.forEach((own, i) => {
@@ -789,7 +786,7 @@
 		// pelvis: over the standing leg while walking, over the weight leg when
 		// standing; the legs lean so the feet stay where they are
 		const phase = cycle * Math.PI * 2;
-		const pelvisTwist = -(0.09 + 0.06 * running) * amount * Math.cos(phase);
+		const pelvisTwist = -0.09 * amount * Math.cos(phase);
 		const shiftX = 0.024 * amount * Math.sin(phase - 0.3) + 0.03 * w;
 		const track = STANCE_OUT + (WALK_OUT - STANCE_OUT) * Math.min(1, amount * 1.5);
 		avatar.figure.position.x = shiftX;
@@ -845,7 +842,7 @@
 		avatar.torso.scale.set(1 + breath * 0.007, 1 + breath * 0.009, 1 + breath * 0.012);
 		const walkPitch =
 			// upright: only a hint of lean, so he does not walk bent at the hip
-			0.01 * amount + 0.1 * running + clamp(accel * 0.02, -0.02 - 0.06 * running, 0.03) + 0.006 * amount * Math.cos(2 * phase - 0.6);
+			0.01 * amount + clamp(accel * 0.02, -0.02, 0.03) + 0.006 * amount * Math.cos(2 * phase - 0.6);
 		const walkRoll = -0.018 * amount * Math.sin(phase - 0.3) - 0.035 * w;
 		avatar.torso.rotation.x = walkPitch - breath * 0.006 + body.tx;
 		avatar.torso.rotation.z = walkRoll - avatar.pelvis.rotation.z + body.tz;
@@ -861,11 +858,11 @@
 			const idle = time + i * 2.1;
 			const drift = (Math.sin(idle * 0.53) * 0.6 + Math.sin(idle * 0.29 + 1.3) * 0.4) * still;
 			arm.shoulder.rotation.set(
-				r.shoulder.x + amount * ((0.34 + 0.16 * running) * swing + 0.05 + 0.2 * running) + drift * 0.03,
+				r.shoulder.x + amount * (0.34 * swing + 0.05) + drift * 0.03,
 				r.shoulder.y,
-				r.shoulder.z + arm.side * ((0.05 + 0.05 * running) * amount + 0.012 * breath + 0.01 * drift + 0.02 * Math.max(0, w * arm.side))
+				r.shoulder.z + arm.side * (0.05 * amount + 0.012 * breath + 0.01 * drift + 0.02 * Math.max(0, w * arm.side))
 			);
-			arm.elbow.rotation.set(r.elbow.x - amount * (0.06 + 0.3 * fold + 1.35 * running) + drift * 0.04, r.elbow.y, r.elbow.z);
+			arm.elbow.rotation.set(r.elbow.x - amount * (0.06 + 0.3 * fold) + drift * 0.04, r.elbow.y, r.elbow.z);
 			arm.wrist.rotation.copy(r.wrist);
 		});
 		gestures.apply(avatar, delta);

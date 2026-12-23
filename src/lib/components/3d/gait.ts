@@ -15,10 +15,6 @@
  * The other leg runs half a cycle later, so there are two short phases with
  * both feet down, where the body is lowest.
  *
- * Running (`run` = 1) is the same cycle with a much shorter time on the floor,
- * so both feet are in the air between the steps, a longer stride, the heel
- * kicking up behind and the knee coming through high.
- *
  * Coordinates are figure space: y up (0 = floor), z forward, the hip joint at
  * (0, hipY). Rotations about x: − = thigh forward at the hip, + = knee bend,
  * foot pitch + = toes down.
@@ -58,21 +54,11 @@ const HEEL_RISE = 0.31;
 const TOE_ROLL = 0.5;
 /** the foot passes lowest at this share of the swing */
 const LOW = 0.6;
-/** running: the heel is highest at this share of the swing */
-const KICK = 0.4;
 /** how far ahead of the hip the foot lands, as a share of the stride */
 const REACH = 0.24;
 
 /** distance the body covers per cycle (two steps) at walking amount 1 */
-const STRIDE = 1.36;
-const RUN_STRIDE = 2;
-export const strideLength = (run: number) => mix(STRIDE, RUN_STRIDE, run);
-
-/** running: share of the cycle a foot is down, and how far ahead it lands */
-const RUN_STANCE = 0.35;
-const RUN_REACH = 0.12;
-const mix = (a: number, b: number, k: number) => a + (b - a) * k;
-const stanceShare = (run: number) => mix(STANCE, RUN_STANCE, run);
+export const STRIDE = 1.36;
 
 export type Foot = {
 	/** ankle target in figure space */
@@ -94,17 +80,16 @@ const smooth = (u: number) => {
 	return u * u * (3 - 2 * u);
 };
 
-/** ankle, pitch and toes while the foot is on the floor (s in 0 … its share of the cycle) */
-const stancePose = (g: LegGeometry, s: number, stride: number, a: number, run: number, out: Foot) => {
-	const anchor = stride * (mix(REACH, RUN_REACH, run) - s);
-	s *= STANCE / stanceShare(run); // the roll-over takes as long as the foot is down
+/** ankle, pitch and toes while the foot is on the floor (s in 0 … STANCE) */
+const stancePose = (g: LegGeometry, s: number, stride: number, a: number, out: Foot) => {
+	const anchor = stride * (REACH - s);
 	out.anchor = anchor;
 	out.stance = true;
 	out.toe = 0;
 	if (s < HEEL_ROCKER) {
 		// rolling over the round heel: the toes come down, softly at the end
 		const u = s / HEEL_ROCKER;
-		const f = -mix(0.36, 0.14, run) * a * (1 - u) * (1 - u);
+		const f = -0.36 * a * (1 - u) * (1 - u);
 		out.pitch = f;
 		out.z = anchor + HEEL_Z - HEEL_Z * Math.cos(f) + g.ankleY * Math.sin(f);
 		out.y = g.ankleY * Math.cos(f) + HEEL_Z * Math.sin(f);
@@ -147,23 +132,21 @@ const strike1 = newFoot();
  * @param stride distance per cycle (0 = stepping on the spot)
  * @param amount 0 … ~1.2, how pronounced the walk is (roll-over, lift)
  * @param march extra lift for stepping on the spot (turning), 0 … ~0.4
- * @param run 0 = walking, 1 = running
  */
-export const footTarget = (g: LegGeometry, s: number, stride: number, amount: number, march: number, run: number, out: Foot): Foot => {
+export const footTarget = (g: LegGeometry, s: number, stride: number, amount: number, march: number, out: Foot): Foot => {
 	s = ((s % 1) + 1) % 1;
 	const a = Math.min(1, Math.max(0, amount));
-	const down = stanceShare(run);
-	if (s < down) return stancePose(g, s, stride, a, run, out);
+	if (s < STANCE) return stancePose(g, s, stride, a, out);
 
 	// swing: leaves the floor and lands with the speed the stance phase has
 	const E = 0.004;
-	const span = 1 - down;
-	stancePose(g, down, stride, a, run, off);
-	stancePose(g, down - E, stride, a, run, off0);
-	stancePose(g, 0, stride, a, run, strike);
-	stancePose(g, E, stride, a, run, strike1);
+	const span = 1 - STANCE;
+	stancePose(g, STANCE, stride, a, off);
+	stancePose(g, STANCE - E, stride, a, off0);
+	stancePose(g, 0, stride, a, strike);
+	stancePose(g, E, stride, a, strike1);
 	const slope = (p1: number, p0: number) => ((p1 - p0) / E) * span;
-	const u = (s - down) / span;
+	const u = (s - STANCE) / span;
 	out.z = hermite(u, off.z, slope(off.z, off0.z), strike.z, slope(strike1.z, strike.z));
 	// the ankle keeps rising a moment after toe-off, then comes down for the
 	// low pass of the foot (a finger's width above the floor) and settles
@@ -178,19 +161,6 @@ export const footTarget = (g: LegGeometry, s: number, stride: number, amount: nu
 	out.pitch += 0.05 * a * smooth((u - 0.85) / 0.15);
 	out.pitch += march * 0.8 * Math.sin(Math.PI * u) ** 2 * (1 - u);
 	out.toe = off.toe * (1 - smooth(u / 0.35)) - 0.12 * a * Math.sin(Math.PI * u);
-	if (run > 0) {
-		// the heel kicks up behind, then the knee drives forward and the shin
-		// swings out for the landing
-		const top = g.ankleY + 0.4 * a;
-		const y =
-			u < KICK
-				? hermite(u / KICK, off.y, slope(off.y, off0.y) * KICK * 0.7, top, 0)
-				: hermite((u - KICK) / (1 - KICK), top, 0, strike.y, slope(strike1.y, strike.y) - 0.12 * a);
-		out.y = mix(out.y, y, run);
-		const kick = smooth(u / 0.36) * (1 - smooth((u - 0.4) / 0.5));
-		const pitch = off.pitch * (1 - smooth(u / 0.4)) + 1.3 * a * kick + strike.pitch * smooth((u - 0.6) / 0.4);
-		out.pitch = mix(out.pitch, pitch, run);
-	}
 	out.anchor = out.z;
 	out.stance = false;
 	return out;
@@ -202,20 +172,11 @@ export const footTarget = (g: LegGeometry, s: number, stride: number, amount: nu
  * on the ground can reach (so they always touch the floor).
  * @param feet the current targets of both feet
  */
-export const pelvisHeight = (g: LegGeometry, feet: Foot[], cycle: number, stride: number, amount: number, run: number) => {
-	const walk = run < 1 ? walkHeight(g, feet, cycle, stride, amount, run) : 0;
-	if (run <= 0) return walk;
-	// running: lowest in the middle of each landing, highest in the air
-	let height = -0.05 - 0.036 * Math.cos(4 * Math.PI * (cycle - RUN_STANCE / 2));
-	for (const foot of feet) if (foot.stance) height = Math.min(height, reachLimit(g, foot));
-	return mix(walk, height, run);
-};
-
-const walkHeight = (g: LegGeometry, feet: Foot[], cycle: number, stride: number, amount: number, run: number) => {
+export const pelvisHeight = (g: LegGeometry, feet: Foot[], cycle: number, stride: number, amount: number) => {
 	let limit = 0;
 	for (const foot of feet) limit = Math.min(limit, reachLimit(g, foot));
 	if (amount <= 0) return limit;
-	footTarget(g, 0, stride, amount, 0, run, probe);
+	footTarget(g, 0, stride, amount, 0, probe);
 	const dip = Math.max(0, -reachLimit(g, probe));
 	const wave = (1 + Math.cos(4 * Math.PI * (cycle - 0.055))) / 2;
 	// never quite straight knees while walking
