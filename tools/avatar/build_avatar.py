@@ -34,6 +34,7 @@ HIP_X = 0.1
 COLORS = {
     "skin": "#e8b89c",
     "tee": "#1d1d21",
+    "collar": "#2a2a30",
     "trousers": "#30333c",
     "hair": "#5a4231",
     "shoe": "#25262b",
@@ -328,6 +329,16 @@ def cut(o, point, normal, fill=False):
 
 # ------------------------------------------------------------------ skin
 
+# crew neck: the edge runs around the base of the neck, lower at the front
+NECK = Vector((0, 0, 0.025))
+
+
+def neckline(a):
+    """height of the edge over the direction from the neck, 0 = front"""
+    return float(np.interp(abs(a), [0, 0.5, 1.1, 1.6, 2.3, math.pi], [1.512, 1.52, 1.55, 1.567, 1.572, 1.572]))
+
+
+
 body = groups["body"]
 bodyP = P.copy()
 # keep only what can be seen from outside (no mouth cavity, eye sockets' inside)
@@ -360,7 +371,7 @@ def along_arm(p):
     return (Vector(p) - o).dot(a)
 
 
-SLEEVE = 0.185  # length of the sleeve along the arm
+SLEEVE = 0.215  # length of the sleeve along the arm
 armW = W[:, [B[f"{n}{s}"] for n in ("shoulder", "elbow", "wrist") for s in "RL"]].sum(1)
 centre_of = lambda f: np.mean([bodyP[i] for i in f], 0)
 arm_faces, head_faces = [], []
@@ -368,10 +379,14 @@ for f in body:
     c = centre_of(f)
     if armW[f].mean() > 0.6 and along_arm(c) > SLEEVE - 0.035:
         arm_faces.append(f)
-    elif c[1] + 0.5 * (c[2] - 0.06) > 1.545 - 0.03 and abs(c[0]) < 0.13 and visible(f):  # down to just below the collar
+    elif c[1] + 0.5 * (c[2] - 0.06) > 1.545 - 0.045 and abs(c[0]) < 0.13 and visible(f):  # down to just below the collar
         head_faces.append(f)
 
 headP = smooth(bodyP, head_faces, 2, 0.4)
+# the skin under the tee lies a little deeper, so it never pokes through
+for i in {i for f in head_faces for i in f}:
+    under = neckline(math.atan2(headP[i][0], headP[i][2] - NECK.z)) - headP[i][1]
+    headP[i] -= bn[i] * 0.014 * float(smoothstep(-0.004, 0.012, under))
 # a friendly face: the corners of the mouth a little up
 for sx in (-1, 1):
     d = headP - np.array((sx * 0.028, 1.652, 0.125))
@@ -406,51 +421,141 @@ decimate(hands, 760, False)
 
 # ------------------------------------------------------------------- tee
 
-tights = groups["helper-tights"]
-T = P.copy()
-T = smooth(T, tights, 6, 0.5)
-n = normals(T, tights)
+# cut from the whole body: the suit that comes with the base mesh has a wide,
+# open neck
+cloth = [f for f in body if W[f][:, B["head"]].mean() < 0.98 and np.mean([P[k][1] for k in f]) > 0.7 and np.mean([P[k][1] for k in f]) < 1.62]
+T = smooth(P, cloth, 8, 0.5)
+n = normals(T, cloth)
 y = P[:, 1]
 arm = smoothstep(0.35, 0.75, armW)
-loose = 0.009 + 0.011 * smoothstep(1.32, 1.12, y) * (1 - arm)
-sleeve_t = np.array([along_arm(p) for p in P])
-loose = loose * (1 - arm) + arm * (0.009 + 0.012 * smoothstep(0.03, SLEEVE, sleeve_t))
-T += n * loose[:, None]
-T = smooth(T, tights, 3, 0.4)
+
+# the cloth hangs: below the chest it falls straight down from the widest
+# point above it (per direction around the body) instead of following the waist
+CHEST = 1.4
+AXIS_Z = 0.0
+BINS = 48
+levels = np.arange(0.84, CHEST + 0.02, 0.02)
+torso_ids = [i for i in {i for f in cloth for i in f} if armW[i] < 0.25 and 0.82 < y[i] < CHEST + 0.02]
+angle = np.arctan2(T[:, 0], T[:, 2] - AXIS_Z)
+radius = np.hypot(T[:, 0], T[:, 2] - AXIS_Z)
+grid = np.zeros((len(levels), BINS))
+count = np.zeros_like(grid)
+for i in torso_ids:
+    a = int((angle[i] + math.pi) / math.tau * BINS) % BINS
+    l = int(np.clip(round((y[i] - levels[0]) / 0.02), 0, len(levels) - 1))
+    grid[l, a] += radius[i]
+    count[l, a] += 1
+grid /= np.maximum(count, 1)  # the mean: fine details do not push the cloth out
+for _ in range(6):  # fill directions without a vertex
+    empty = grid == 0
+    grid[empty] = np.maximum(np.roll(grid, 1, 1), np.roll(grid, -1, 1))[empty]
+for _ in range(5):
+    side = (np.roll(grid, 1, 1) + 2 * grid + np.roll(grid, -1, 1)) / 4
+    grid = (np.vstack([side[:1], side[:-1]]) + 2 * side + np.vstack([side[1:], side[-1:]])) / 4
+for l in range(len(levels) - 2, -1, -1):
+    grid[l] = np.maximum(grid[l], grid[l + 1] * 0.997)
+for _ in range(3):
+    grid = (np.roll(grid, 1, 1) + 2 * grid + np.roll(grid, -1, 1)) / 4
+
+
+def hang(a, h):
+    u = (a + math.pi) / math.tau * BINS - 0.5
+    b0, f = int(math.floor(u)), u - math.floor(u)
+    v = float(np.clip((h - levels[0]) / 0.02, 0, len(levels) - 1.001))
+    l, g = int(v), v - int(v)
+    row = grid[l] * (1 - g) + grid[l + 1] * g
+    return row[b0 % BINS] * (1 - f) + row[(b0 + 1) % BINS] * f
+
+
+T += n * (0.012 * (1 - arm) + 0.01 * arm)[:, None]
+for i in {i for f in cloth for i in f}:
+    if arm[i] < 0.5 and y[i] < CHEST:
+        k = float(smoothstep(CHEST + 0.01, CHEST - 0.07, y[i])) * (1 - 2 * arm[i])
+        low = float(smoothstep(1.25, 0.9, y[i]))
+        # a few soft folds towards the hem
+        fold = 0.007 * low * math.sin(angle[i] * 7 + 0.6) + 0.004 * low * math.sin(angle[i] * 3 + 2)
+        want = hang(angle[i], y[i]) + 0.016 + 0.006 * low + fold
+        now = math.hypot(T[i][0], T[i][2] - AXIS_Z)
+        m = (now * (1 - k) + want * k) / now
+        T[i][0] *= m
+        T[i][2] = AXIS_Z + (T[i][2] - AXIS_Z) * m
+    elif arm[i] >= 0.5:
+        # sleeve: a wide tube, open at the end
+        o, a = shoulders["L" if T[i][0] > 0 else "R"]
+        t = (Vector(T[i]) - o).dot(a)
+        c = o + a * t
+        d = Vector(T[i]) - c
+        tube = float(np.interp(t, [0.02, 0.1, SLEEVE, SLEEVE + 0.08], [0.0, 0.07, 0.08, 0.082]))
+        k = float(smoothstep(0.03, 0.11, t)) * 0.85
+        if d.length > 0:
+            T[i] = np.array(c + d * ((d.length * (1 - k) + max(tube, d.length) * k) / d.length))
+T = smooth(T, cloth, 4, 0.5)
+# the chest and the armpits: no muscles showing through
+T = smooth(T, cloth, 26, 0.6, smoothstep(1.1, 1.2, y) * smoothstep(1.5, 1.4, y) * (1 - arm))
+
 tee_faces = []
-for f in tights:
+for f in cloth:
     c = np.mean([P[i] for i in f], 0)
     a = armW[f].mean()
     if a > 0.5 and along_arm(c) > SLEEVE + 0.05:
         continue
-    if c[1] < 0.84 and a < 0.5:
+    if c[1] < 0.82 and a < 0.5:
         continue
-    if W[f][:, B["head"]].mean() > 0.9:
+    if c[1] < 0.9 and math.hypot(c[0], c[2]) < 0.06:
+        continue  # between the legs
+    t = np.mean([T[i] for i in f], 0)
+    if a < 0.3 and t[1] > neckline(math.atan2(t[0], t[2] - NECK.z)):
         continue
     tee_faces.append(f)
 tee = make("tee", T, tee_faces)
-decimate(tee, 640, True)
-cut(tee, (0, 0.895, 0), (0, -1, 0))
-cut(tee, (0, 1.545, 0.06), (0, 1, 0.5))
+decimate(tee, 700, True)
+cut(tee, (0, 0.885, 0), (0, -1, 0))
 for s in "RL":
     # only this arm: the plane of one sleeve would also cut the other side
     o, a = shoulders[s]
     bm = bmesh.new()
     bm.from_mesh(tee.data)
     side = 1 if s == "L" else -1
-    faces = [f for f in bm.faces if f.calc_center_median().x * side > 0.17]
+    faces = [f for f in bm.faces if f.calc_center_median().x * side > 0.2]
     geom = list({v for f in faces for v in f.verts}) + list({e for f in faces for e in f.edges}) + faces
     p = o + a * SLEEVE
     bmesh.ops.bisect_plane(bm, geom=geom, plane_co=to_blender(p), plane_no=to_blender(a), clear_outer=True)
     bm.to_mesh(tee.data)
     bm.free()
 
+# the ribbed collar: a band along that edge, hugging the neck
+tee_tree = BVHTree.FromPolygons([Vector(p) for p in T], cloth)
+rows = [(-0.016, 0.0035), (-0.006, 0.0065), (0.009, 0.0055), (0.011, -0.004)]  # height from the edge, off the cloth
+RING = 20
+pts, faces = np.zeros((len(rows), RING, 3)), []
+for k in range(RING):
+    t = k / RING * math.tau
+    t = t - math.tau if t > math.pi else t
+    d = Vector((math.sin(t), 0, math.cos(t)))
+    edge = neckline(t)
+    reach = lambda h: tee_tree.ray_cast(Vector((0, h, NECK.z)), d)[3]
+    r0 = reach(edge)
+    for q, (up, over) in enumerate(rows):
+        # on the shoulders the cloth runs flat: do not follow it too far out
+        rr = min(reach(edge + up), r0 + 0.02) + over
+        pts[q, k] = NECK + d * rr + Vector((0, edge + up + (0.004 if q < 2 else 0), 0))
+for q in range(len(rows)):
+    h = pts[q]
+    pts[q] = (np.roll(h, 1, 0) + 2 * h + np.roll(h, -1, 0)) / 4
+print("COLLAR front", pts[2, 0].round(3), "side", pts[2, RING // 4].round(3), "back", pts[2, RING // 2].round(3))
+for q in range(len(rows) - 1):
+    for k in range(RING):
+        a, b = q * RING + k, q * RING + (k + 1) % RING
+        faces.append([a, b, b + RING, a + RING])
+collar = make("collar", pts.reshape(-1, 3), faces)
+
 # -------------------------------------------------------------- trousers
 
+tights = groups["helper-tights"]
 L = P.copy()
 L = smooth(L, tights, 10, 0.5)
 n = normals(L, tights)
-L += n * (0.007 + 0.004 * smoothstep(0.9, 0.7, y))[:, None]
+L += n * (0.008 + 0.007 * smoothstep(0.9, 0.7, y))[:, None]
 hip_y = REST["hipL"].y
 for i in range(len(L)):
     if L[i][1] > 0.86 or armW[i] > 0.1:
@@ -462,7 +567,7 @@ for i in range(len(L)):
     # straight cut: a loose tube from the lower thigh down, cloth breaks over the shoe
     yy = L[i][1]
     k = 0.8 * float(smoothstep(0.7, 0.42, yy))
-    tube = float(np.interp(yy, [0.05, 0.12, 0.3, 0.48, 0.62, 0.75], [0.068, 0.063, 0.064, 0.067, 0.078, 0.092]))
+    tube = float(np.interp(yy, [0.05, 0.12, 0.3, 0.48, 0.62, 0.75], [0.076, 0.071, 0.073, 0.077, 0.087, 0.098]))
     cz = float(np.interp(yy, [0.05, 0.12, 0.3, 0.5, 0.7], [-0.004, -0.004, -0.008, 0.002, 0.004]))
     dx, dz = L[i][0] - c.x, L[i][2] - cz
     r = math.hypot(dx, dz) or 1
@@ -625,7 +730,7 @@ def weights_for(kind, p):
         w[B[f"hip{s}"]] += w[B[f"hip{o}"]]
         w[B[f"hip{o}"]] = w[B[f"knee{o}"]] = 0
         return w
-    if kind == "tee":
+    if kind in ("tee", "collar"):
         w = body_weights(p, only("pelvis", "torso", "head", "shoulderL", "shoulderR", "hipL", "hipR"))
         # the hem hangs from the waist and hardly follows the thighs
         w[B["pelvis"]] += 0.8 * (w[B["hipL"]] + w[B["hipR"]])
@@ -637,12 +742,12 @@ def weights_for(kind, p):
     return body_weights(p)
 
 
-KINDS = ["skin", "tee", "trousers", "hair", "shoe", "sole", "eye", "brow"]
+KINDS = ["skin", "tee", "collar", "trousers", "hair", "shoe", "sole", "eye", "brow"]
 kind_of = lambda o: {"head": "skin", "arms": "skin"}.get(o.name, o.name.rstrip("RLrl") if o.name[:-1] in ("shoe", "sole", "eye", "brow") else o.name)
 
 out_pos, out_idx, out_w, out_kind, out_tri = [], [], [], [], []
 report = []
-for o in [head, hands, tee, trousers, hair, *parts]:
+for o in [head, hands, tee, collar, trousers, hair, *parts]:
     kind = kind_of(o)
     me = o.data
     me.calc_loop_triangles()
@@ -718,7 +823,7 @@ for b in BONES:
     if b in parent:
         e.parent = arm_data.edit_bones[parent[b]]
 bpy.ops.object.mode_set(mode="OBJECT")
-objects = [head, hands, tee, trousers, hair, *parts]
+objects = [head, hands, tee, collar, trousers, hair, *parts]
 for o in objects:
     o.parent = rig
     o.modifiers.new("rig", "ARMATURE").object = rig
