@@ -35,7 +35,7 @@ Mein persönliches Portfolio: Projekte, Skills, Berufserfahrung, Ausbildung und 
 | Framework | SvelteKit 2, Svelte 5, TypeScript |
 | Styling | Tailwind CSS, UnoCSS (Icons), shadcn-svelte-Komponenten |
 | 3D | Three.js |
-| Build & Hosting | Vite, `@sveltejs/adapter-static`, Render |
+| Build & Hosting | Vite, `@sveltejs/adapter-static`, Cloudflare Workers |
 
 ## Lokal starten
 
