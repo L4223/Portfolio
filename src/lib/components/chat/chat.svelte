@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { page } from '$app/stores';
 	import { base } from '$app/paths';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import Icon from '$lib/components/ui/icon/icon.svelte';
@@ -68,6 +67,17 @@
 		void $chatMessages;
 		void $chatMood;
 		tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
+	});
+
+	// he comes running in first, then the speech bubble appears
+	let arrived = $state(false);
+	$effect(() => {
+		if (!$companionVisible) return;
+		const timer = setTimeout(() => (arrived = true), 1000);
+		return () => {
+			clearTimeout(timer);
+			arrived = false;
+		};
 	});
 
 	const close = () => {
@@ -183,18 +193,21 @@
 		<p class="chat-note px-3 text-xs text-muted-foreground">{t(copy.note)}</p>
 	</div>
 {:else}
-	<button
-		class="chat-launcher border bg-background text-sm font-medium shadow-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-		class:bubble-launcher={$companionVisible}
-		onclick={chat.open}
-		data-chat-launcher
-		data-home={$page.route.id === '/' ? '' : undefined}
-	>
-		{#if !$companionVisible}
-			<img src="{base}/avatar/head.png" alt="" width="36" height="36" class="h-9 w-9 rounded-full bg-muted object-cover" />
-		{/if}
-		{t(copy.ask)}
-	</button>
+	<div class="chat-launcher" class:speech={$companionVisible} class:waiting={$companionVisible && !arrived}>
+		<Button
+			variant="outline"
+			class={$companionVisible ? 'relative' : 'h-11 gap-2 pl-1.5'}
+			on:click={chat.open}
+			data-chat-launcher
+		>
+			{#if $companionVisible}
+				<span class="tail" aria-hidden="true"></span>
+			{:else}
+				<img src="{base}/avatar/head.png" alt="" width="32" height="32" class="h-8 w-8 rounded bg-muted object-cover" />
+			{/if}
+			{t(copy.ask)}
+		</Button>
+	</div>
 {/if}
 
 <style>
@@ -284,20 +297,53 @@
 		z-index: 31;
 		right: 16px;
 		bottom: 16px;
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		border-radius: 9999px;
-		padding: 4px 16px 4px 5px;
-		transition: background-color 0.15s ease;
 	}
 
-	/* what he says: a speech bubble above the companion's head */
-	.chat-launcher.bubble-launcher {
-		right: 10px;
-		bottom: 280px;
-		padding: 6px 12px;
-		border-radius: 0.75rem 0.75rem 0.125rem 0.75rem;
-		font-size: 0.8125rem;
+	/* what the companion says: above his head (66px from the edge), the tail
+	   points at it */
+	.chat-launcher.speech {
+		right: 34px;
+		bottom: 262px;
+		transition:
+			opacity 0.2s ease,
+			transform 0.2s ease;
+	}
+
+	/* he is still on his way */
+	.chat-launcher.waiting {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+
+	/* same surface and border as the button, also while hovered */
+	.tail {
+		position: absolute;
+		right: 26px;
+		bottom: -6px;
+		width: 11px;
+		height: 11px;
+		transform: rotate(45deg);
+		border: solid;
+		border-width: 0 1px 1px 0;
+		border-color: inherit;
+		border-bottom-right-radius: 2px;
+		background: inherit;
+	}
+
+	/* narrow margin: keep off the content, the tail stays above his head */
+	@media (max-width: 1399px) {
+		.chat-launcher.speech {
+			right: 8px;
+		}
+
+		.tail {
+			right: 52px;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.chat-launcher.speech {
+			transition: none;
+		}
 	}
 </style>
