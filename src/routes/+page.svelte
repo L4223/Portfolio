@@ -20,6 +20,7 @@
         const createRenderer = (canvas: HTMLCanvasElement) =>
                 new WebGLRenderer({ canvas, alpha: false, antialias: true });
         import BlurredAvatar from '$lib/components/3d/BlurredAvatar.svelte';
+        import { chatOpen } from '$lib/stores/chat';
         import { onMount } from 'svelte';
 
         // On large screens with a mouse the figure walks after the pointer: the
@@ -56,14 +57,15 @@
         const ctaResume: LocalizedString = { de: 'Lebenslauf', en: 'Resume' };
 
         const avatarLabel: LocalizedString = {
-                de: '3D-Figur von Lasse, weichgezeichnet. Läuft dem Mauszeiger hinterher, zum Drehen ziehen.',
-                en: '3D figure of Lasse, blurred. Walks after the mouse pointer, drag to turn.'
+                de: '3D-Figur von Lasse, weichgezeichnet. Läuft dem Mauszeiger hinterher. Anklicken für Fragen über ihn, ziehen zum Drehen.',
+                en: '3D figure of Lasse, blurred. Walks after the mouse pointer. Click to ask about him, drag to turn.'
         };
 </script>
 
 <Title title={$HomeData.title} />
 <div class="flex w-full max-w-[1280px] flex-1 flex-col justify-center self-center">
         <div
+                class:chatting={$chatOpen}
                 class="hero relative flex flex-1 flex-col items-center justify-center gap-6 px-4 sm:px-8 lg:flex-row lg:justify-center lg:gap-0 lg:pl-6 xl:pl-10"
 	>
                 <div
@@ -132,6 +134,23 @@
 </div>
 
 <style>
+	/* room for the chat on the right: text and figure move over */
+	.hero {
+		transition: padding-right 0.45s cubic-bezier(0.3, 0, 0.2, 1);
+	}
+
+	@media (min-width: 1024px) {
+		.hero.chatting {
+			padding-right: clamp(0px, calc(1640px - 100vw), 330px);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.hero {
+			transition: none;
+		}
+	}
+
 	/* Real-time 3D figure, blurred in WebGL like an out-of-focus photo (see
 	   BlurredAvatar.svelte). The camera leaves a wide margin around the figure
 	   so the blur fades out completely instead of being cut at the edges. */

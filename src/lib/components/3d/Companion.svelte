@@ -6,7 +6,7 @@
 	import { translate, type LocalizedString } from '$lib/i18n';
 	import { language } from '$lib/stores/language';
 	import BlurredAvatar from './BlurredAvatar.svelte';
-	import { COMPANION_QUERY, COMPANION_STORAGE_KEY as STORAGE_KEY } from './companion';
+	import { COMPANION_QUERY, companionVisible, COMPANION_STORAGE_KEY as STORAGE_KEY } from './companion';
 
 	/**
 	 * Small version of the hero figure that keeps the visitor company on every
@@ -49,14 +49,15 @@
 
 	const labels: Record<string, LocalizedString> = {
 		figure: {
-			de: 'Lasse als kleine 3D-Figur. Anklicken zum Winken, ziehen zum Drehen.',
-			en: 'Lasse as a small 3D figure. Click to wave, drag to turn.'
+			de: 'Lasse als kleine 3D-Figur. Anklicken für Fragen über ihn, ziehen zum Drehen.',
+			en: 'Lasse as a small 3D figure. Click to ask about him, drag to turn.'
 		},
 		hide: { de: 'Figur ausblenden', en: 'Hide figure' },
 		show: { de: 'Figur einblenden', en: 'Show figure' }
 	};
 
 	let onHome = $derived($page.route.id === '/');
+	$effect(() => companionVisible.set(fits && !onHome && !hidden));
 </script>
 
 {#if fits && !onHome}
@@ -153,8 +154,9 @@
 	}
 
 	.companion-restore {
+		/* above the chat button */
 		right: 16px;
-		bottom: 16px;
+		bottom: 72px;
 		z-index: 30;
 		width: 36px;
 		height: 36px;

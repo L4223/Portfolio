@@ -4,7 +4,8 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite dev",
-		"build": "vite build && node -e \"require('fs').copyFileSync('build/index.html','build/404.html')\"",
+		"build": "node tools/chat/build-knowledge.mjs && vite build && node -e \"require('fs').copyFileSync('build/index.html','build/404.html')\"",
+		"dev:chat": "npx wrangler dev --port 8788",
 		"preview": "vite preview",
 		"deploy:cloudflare": "npm run build && npx wrangler deploy",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",

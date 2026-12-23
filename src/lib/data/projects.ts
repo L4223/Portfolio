@@ -217,7 +217,8 @@ const items: Array<LocalizedProject> = [
 			<h2>Funktionen</h2>
 			<ul>
 				<li><strong>Zweisprachig:</strong> Umschalter DE/EN, alle Inhalte liegen lokalisiert als Daten vor</li>
-				<li><strong>3D-Avatar</strong> auf der Startseite: ein eigenes glTF-Modell, gerendert mit Three.js über Threlte</li>
+				<li><strong>3D-Figur:</strong> per Python-Skript in Blender gebaut, mit Three.js über Threlte gerendert. Sie läuft dem Mauszeiger hinterher und begleitet dich auf den anderen Seiten.</li>
+				<li><strong>KI-Chat:</strong> Die Figur beantwortet Fragen über mich. Ihr Wissen entsteht bei jedem Build aus den Inhalten dieser Seite, die Antworten kommen von <code>gpt-oss-120b</code> über Cloudflare Workers AI.</li>
 				<li><strong>Projekte, Skills, Erfahrung und Ausbildung</strong> mit Detailseiten, Suche und Filter nach Technologien</li>
 				<li><strong>Lebenslauf</strong> mit PDF-Vorschau und Download, Dark und Light Mode</li>
 				<li>Statischer Build mit SvelteKit <code>adapter-static</code></li>
@@ -228,7 +229,8 @@ const items: Array<LocalizedProject> = [
 			<h2>Features</h2>
 			<ul>
 				<li><strong>Bilingual:</strong> DE/EN toggle, all content is stored as localised data</li>
-				<li><strong>3D avatar</strong> on the home page: a custom glTF model rendered with Three.js via Threlte</li>
+				<li><strong>3D figure:</strong> built in Blender with a Python script and rendered with Three.js via Threlte. It walks after your pointer and keeps you company on the other pages.</li>
+				<li><strong>AI chat:</strong> the figure answers questions about me. Its knowledge is generated from the content of this site with every build, the answers come from <code>gpt-oss-120b</code> on Cloudflare Workers AI.</li>
 				<li><strong>Projects, skills, experience and education</strong> with detail pages, search and technology filters</li>
 				<li><strong>Resume</strong> with PDF preview and download, dark and light mode</li>
 				<li>Static build with SvelteKit <code>adapter-static</code></li>

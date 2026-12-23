@@ -6,6 +6,7 @@
 	import { ModeWatcher } from 'mode-watcher';
 	import { language } from '$lib/stores/language';
 	import Companion from '$lib/components/3d/Companion.svelte';
+	import Chat from '$lib/components/chat/chat.svelte';
 
 	$effect(() => {
 		document.documentElement.lang = $language;
@@ -21,3 +22,4 @@
 </div>
 <!-- small 3D figure at the edge of every page except home (wide screens only) -->
 <Companion />
+<Chat />

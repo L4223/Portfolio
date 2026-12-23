@@ -29,6 +29,7 @@
 		type LegAngles
 	} from './gait';
 	import { createGestures, type GestureKind } from './gestures';
+	import { chat, chatOpen, chatMood } from '$lib/stores/chat';
 
 	type Props = {
 		/**
@@ -136,7 +137,7 @@
 		typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 	// --- screen <-> world mapping, refreshed every frame from the layout
-	const view = { pxPerUnit: 1, homeX: 0, homeY: 0, camX: 0, camY: 0, minX: -1, maxX: 1, right: 1, ready: false };
+	const view = { pxPerUnit: 1, homeX: 0, homeY: 0, camX: 0, camY: 0, minX: -1, maxX: 1, right: 1, width: 0, ready: false };
 
 	const updateView = () => {
 		const canvasRect = renderer.domElement.getBoundingClientRect();
@@ -149,7 +150,12 @@
 		const ppu = boxHeight / REF_VIEW_HEIGHT;
 		if (Math.abs(ppu - pxPerUnit) > 0.5) pxPerUnit = ppu;
 		view.pxPerUnit = ppu;
-		view.homeX = homeRect.left + homeRect.width / 2;
+		const homeX = homeRect.left + homeRect.width / 2;
+		// the layout makes room for the chat and his spot moves along: he keeps
+		// his place on the screen and walks there (not when the window is resized)
+		if (view.ready && walk && canvasRect.width === view.width && homeX !== view.homeX) pos.x -= (homeX - view.homeX) / ppu;
+		view.width = canvasRect.width;
+		view.homeX = homeX;
 		view.homeY = homeRect.top + homeRect.height / 2;
 
 		// the world origin is the home spot; the camera looks straight ahead from
@@ -231,10 +237,9 @@
 	const onPointerUp = (event: PointerEvent) => {
 		// a click (not a drag) on him: he waves
 		if (dragging && dragDistance < 6 && hitsFigure(event.clientX, event.clientY)) {
-			// first click: wave; clicking again right after: a happy little hop
-			if (time - lastClick < 2.5) perform('hop', 1, true);
-			else wave(true);
-			lastClick = time;
+			// opens the chat (and waves, see below); once it is open: a happy little hop
+			if (!$chatOpen) chat.open();
+			else perform('hop', 1, true);
 		}
 		dragging = false;
 	};
@@ -261,6 +266,38 @@
 		};
 	});
 
+	// the chat is his: he waves when it opens, ponders while the answer is on
+	// its way and gestures while he "talks"
+	let talkGesture = 0; // time of the next gesture while talking
+	let wasOpen = false;
+	$effect(() => {
+		const open = $chatOpen;
+		if (open && !wasOpen) {
+			// on the home page the layout makes room first: he follows, then waves
+			if (walk && !reducedMotion)
+				setTimeout(() => {
+					if ($chatOpen && !script) script = { goal: { x: 0, z: 0 }, speed: 1.3, exit: false, done: () => wave(true) };
+				}, 480);
+			else wave(true);
+		}
+		wasOpen = open;
+	});
+	$effect(() => {
+		const mood = $chatMood;
+		if (mood === 'thinking') perform('think', -1, true);
+		else if (mood === 'talking') {
+			gestures.stop();
+			talkGesture = time + 0.35;
+		}
+	});
+	const talk = () => {
+		if ($chatMood !== 'talking' || gestures.busy || time < talkGesture) return;
+		const options = (['present', 'nod', 'lean'] as GestureKind[]).filter((kind) => kind !== lastKind);
+		// towards the chat panel, which is right of him on the home page and left elsewhere
+		perform(options[Math.floor(Math.random() * options.length)], companion ? -1 : 1);
+		talkGesture = time + 3;
+	};
+
 	// companion: wave when the page changes
 	let lastRoute: string | null = null;
 	$effect(() => {
@@ -282,7 +319,6 @@
 	let lastWave = -100;
 	let lastReaction = -100;
 	let lastKind: GestureKind | null = null;
-	let lastClick = -100;
 	let lastIdleThought = 0;
 	const reactedTo = new WeakMap<Element, number>();
 	let queued: { kind: GestureKind; side: number; elevation: number } | null = null;
@@ -494,6 +530,8 @@
 		scrollPulse = damp(scrollPulse, 0, 2.5, delta);
 		updateView();
 		const motion = reducedMotion ? 0 : 1;
+		const chatting = $chatOpen;
+		if (chatting) talk();
 		const attending = pointerOnContent();
 
 		// pointer on the screen plane through his home spot (world units)
@@ -537,11 +575,11 @@
 			}
 		} else if (walk && !reducedMotion) {
 			let target: { x: number; z: number } | null = null;
-			if (pointerX !== null && idleTime < RETURN_AFTER && !attending) {
+			if (pointerX !== null && idleTime < RETURN_AFTER && !attending && !chatting) {
 				const z = clamp(-pointerY * DEPTH_PER_UNIT, Z_FAR, Z_NEAR);
 				target = { x: atDepth(pointerX, z), z };
 				goingHome = false;
-			} else if (pointerX === null || idleTime >= RETURN_AFTER) {
+			} else if (!chatting && (pointerX === null || idleTime >= RETURN_AFTER)) {
 				if (Math.hypot(pos.x, pos.z) > 0.05) {
 					target = { x: 0, z: 0 }; // nobody around: stroll back home
 					goingHome = true;
@@ -580,10 +618,10 @@
 		}
 
 		// --- attention: hovering a control for a moment -> he points at it
-		if (hovered && hoveredTime > (companion ? 0.7 : 0.5) && !walking && speed < 0.2) react(hovered);
+		if (!chatting && hovered && hoveredTime > (companion ? 0.7 : 0.5) && !walking && speed < 0.2) react(hovered);
 		// pointer resting somewhere for a while: he gets thoughtful (rarely)
 		if (
-			!hovered && pointerClientX !== null && idleTime > 7 && idleTime < 12 &&
+			!chatting && !hovered && pointerClientX !== null && idleTime > 7 && idleTime < 12 &&
 			!walking && !gestures.busy && time - lastIdleThought > 30 && time - lastReaction > 8
 		) {
 			lastIdleThought = time;
