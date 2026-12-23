@@ -11,7 +11,7 @@
  * Body offsets are added to the pose: t* = torso, h* = head, fy = whole figure
  * up/down, kn = knee bend of both legs (squat, radians at the hip).
  */
-import type { Avatar } from './avatar';
+import type { Avatar } from './avatar-skinned';
 
 export type GestureKind = 'wave' | 'point' | 'present' | 'nod' | 'lean' | 'think' | 'hop';
 

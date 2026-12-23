@@ -5,12 +5,21 @@
 	import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 	import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 	import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-	import { CircleGeometry, Mesh, MeshBasicMaterial, NoToneMapping, PerspectiveCamera } from 'three';
+	import { CircleGeometry,
+		Euler,
+		Mesh,
+		MeshBasicMaterial,
+		NoToneMapping,
+		PerspectiveCamera,
+		Quaternion,
+		Vector3
+	} from 'three';
 	import { buildAvatar } from './avatar-skinned';
 	import { createBlurPasses } from './blur-pass';
 	import {
 		footTarget,
 		legGeometry,
+		newFoot,
 		pelvisHeight,
 		smoothDamp,
 		solveLeg,
@@ -284,16 +293,22 @@
 	const torsoYaw = spring();
 
 	// legs: foot paths + IK, the body is carried by the planted foot
-	const geometry = legGeometry(avatar.legs[0]);
-	const restHipZ = avatar.legs.map((leg) => leg.hip.rotation.z);
-	const restHipY = avatar.legs.map((leg) => leg.hip.rotation.y);
-	// yaw outermost at the hip, so the legs can be turned against the pelvis
-	avatar.legs.forEach((leg) => (leg.hip.rotation.order = 'YXZ'));
-	const feet: Foot[] = avatar.legs.map(() => ({ z: 0, y: 0, pitch: 0, stance: true, anchor: 0 }));
+	const geometry = legGeometry(avatar.legs[0], avatar.ankleY);
+	// yaw outermost at the hip, then the lean to the side, then the bend
+	avatar.legs.forEach((leg) => (leg.hip.rotation.order = 'YZX'));
+	/** how far the ankles are out from under the hips: standing, walking */
+	const STANCE_OUT = 0.018;
+	const WALK_OUT = -0.036;
+	const FOOT_OUT = 0.03; // toes turned out (on top of the model's own)
+	const out = avatar.legs.map(() => STANCE_OUT); // changes only while the foot is lifted
+	const feet: Foot[] = avatar.legs.map(newFoot);
 	const lastAnchor: Array<number | null> = avatar.legs.map(() => null);
 	// planted feet stay put on the floor while he turns: offsets in his frame
 	const lock = avatar.legs.map(() => ({ x: 0, z: 0, yaw: 0 }));
-	const legAngles: LegAngles = { a1: 0, a2: 0, a3: 0 };
+	const legAngles: LegAngles = { hip: 0, knee: 0 };
+	const footTurn = new Euler(0, 0, 0, 'YXZ');
+	const legTurn = new Quaternion();
+	const solved = newFoot();
 	const gait = spring(); // how much he walks: 0 standing … ~1.15 brisk
 	let march = 0; // stepping on the spot while turning
 	let accel = 0; // smoothed change of speed, for leaning into it
@@ -394,6 +409,20 @@
 			kind: GestureKind,
 			side = 1
 		) => perform(kind, side, true);
+	// dev only: ankle and toe joints in the world, to measure the walk
+	if (import.meta.env.DEV && typeof window !== 'undefined' && !companion)
+		(window as unknown as Record<string, unknown>).__avatarFeet = () => ({
+			speed,
+			cycle,
+			feet: avatar.legs.map((leg, i) => ({
+				ankle: leg.ankle.getWorldPosition(new Vector3()).toArray(),
+				toe: leg.toe.getWorldPosition(new Vector3()).toArray(),
+				hip: -leg.hip.rotation.x,
+				knee: leg.knee.rotation.x,
+				pitch: feet[i].pitch,
+				stance: feet[i].stance
+			}))
+		});
 
 	const reactionsFor = (element: Element): GestureKind[] => {
 		const rect = element.getBoundingClientRect();
@@ -641,6 +670,8 @@
 		// little steps on the spot when turning while standing
 		let twisted = 0; // how far the planted feet are turned away from under him
 		for (const l of lock) twisted = Math.max(twisted, Math.abs(l.yaw) * 0.25, Math.hypot(l.x, l.z));
+		// ...or still on the narrow track of the walk
+		if (wantedGait === 0) for (const o of out) twisted = Math.max(twisted, (STANCE_OUT - o) * 3);
 		const stepping =
 			Math.max(clamp(Math.abs(turnRate) * 0.1 - 0.05, 0, 0.3), twisted > 0.07 ? 0.14 : 0) *
 			(1 - Math.min(1, amount * 2)) *
@@ -667,12 +698,15 @@
 		// --- legs: foot paths, then IK; the body height follows the legs
 		const body = gestures.body; // offsets from the previous frame's gesture
 		avatar.legs.forEach((leg, i) => {
-			const foot = footTarget(cycle + (leg.side > 0 ? 0 : 0.5), stride, amount, march, feet[i]);
+			const foot = footTarget(geometry, cycle + (leg.side > 0 ? 0 : 0.5), stride, amount, march, feet[i]);
 			// the free leg: knee forward, heel a little up
 			const free = Math.max(0, -w * leg.side);
 			foot.z += 0.03 * free;
-			foot.y += 0.014 * free;
-			foot.pitch += 0.09 * free;
+			foot.y += 0.02 * free;
+			foot.pitch += 0.15 * free;
+			foot.toe -= 0.15 * free;
+			// in the air the feet hang, toes down
+			foot.pitch += 0.55 * Math.min(1, body.fy * 7);
 		});
 		const pelvis =
 			pelvisHeight(geometry, feet, cycle, stride, amount) -
@@ -682,15 +716,20 @@
 		// root motion: the planted foot carries the body
 		let progress = 0;
 		let planted = 0;
-		feet.forEach((foot, i) => {
+		const carried = feet.map((foot, i) => {
 			const last = lastAnchor[i];
-			if (foot.stance && last !== null) {
-				progress += last - foot.anchor;
-				planted++;
-			}
 			lastAnchor[i] = foot.stance ? foot.anchor : null;
+			if (!foot.stance || last === null) return null;
+			planted++;
+			progress += last - foot.anchor;
+			return last - foot.anchor;
 		});
 		if (planted) progress /= planted;
+		// both feet down while the steps get longer or shorter: each one still
+		// stays exactly where it is
+		carried.forEach((own, i) => {
+			if (own !== null) lock[i].z = clamp(lock[i].z + own - progress, -0.2, 0.2);
+		});
 		pos.x += Math.sin(yaw) * progress;
 		pos.z += Math.cos(yaw) * progress;
 		avatar.root.position.set(pos.x, 0, pos.z);
@@ -701,8 +740,9 @@
 		// pelvis: over the standing leg while walking, over the weight leg when
 		// standing; the legs lean so the feet stay where they are
 		const phase = cycle * Math.PI * 2;
-		const pelvisTwist = -0.06 * amount * Math.cos(phase);
-		const shiftX = 0.022 * amount * Math.sin(phase - 0.3) + 0.03 * w;
+		const pelvisTwist = -0.09 * amount * Math.cos(phase);
+		const shiftX = 0.024 * amount * Math.sin(phase - 0.3) + 0.03 * w;
+		const track = STANCE_OUT + (WALK_OUT - STANCE_OUT) * Math.min(1, amount * 1.5);
 		avatar.figure.position.x = shiftX;
 		avatar.figure.position.y = baseFigureY + pelvis + body.fy;
 		avatar.legs.forEach((leg, i) => {
@@ -714,31 +754,35 @@
 				l.x -= l.x * k;
 				l.z -= l.z * k;
 				l.yaw -= l.yaw * k;
+				out[i] += (track - out[i]) * k;
 			}
 			// where the ankle must be, in the leg's own frame: undo the pelvis
 			// shift and twist, and the turn of the leg
 			const hx = leg.hip.position.x;
-			const fx = hx + l.x - shiftX;
+			const fx = hx + leg.side * out[i] + l.x - shiftX;
 			const fz = foot.z + l.z;
 			const ct = Math.cos(pelvisTwist);
 			const st = Math.sin(pelvisTwist);
 			const dx = fx * ct - fz * st - hx; // figure space, relative to the hip
 			const dz = fx * st + fz * ct;
-			const legYaw = restHipY[i] - pelvisTwist + l.yaw;
+			const legYaw = leg.side * FOOT_OUT - pelvisTwist + l.yaw;
 			const cy = Math.cos(legYaw);
 			const sy = Math.sin(legYaw);
 			const lx = dx * cy - dz * sy;
 			const lz = dx * sy + dz * cy;
-			const z = foot.z;
-			foot.z = lz;
-			solveLeg(geometry, foot, pelvis, legAngles);
-			foot.z = z;
-			leg.hip.rotation.x = legAngles.a1;
-			leg.knee.rotation.x = legAngles.a2;
-			leg.ankle.rotation.x = legAngles.a3;
-			const reach = Math.max(0.3, geometry.hipY + pelvis - foot.y);
-			leg.hip.rotation.z = restHipZ[i] + Math.asin(clamp(lx / reach, -0.3, 0.3));
-			leg.hip.rotation.y = legYaw;
+			// the leg bends in a plane that leans sideways to the foot
+			const drop = geometry.hipY + pelvis - foot.y;
+			const side = Math.atan2(lx, drop);
+			solved.z = lz;
+			solved.y = geometry.hipY + pelvis - Math.hypot(lx, drop);
+			solveLeg(geometry, solved, pelvis, legAngles);
+			leg.hip.rotation.set(legAngles.hip, legYaw, side);
+			leg.knee.rotation.x = legAngles.knee;
+			// the foot keeps its own direction and pitch, whatever the leg does
+			footTurn.set(foot.pitch, legYaw, 0);
+			legTurn.copy(leg.hip.quaternion).multiply(leg.knee.quaternion).invert();
+			leg.ankle.quaternion.setFromEuler(footTurn).premultiply(legTurn);
+			leg.toe.rotation.x = foot.toe;
 		});
 
 		// --- body: the shoulders turn against the pelvis; leaning into the
@@ -746,13 +790,16 @@
 		const sway = (Math.sin(time * 0.37) * 0.6 + Math.sin(time * 0.61 + 1) * 0.4) * 0.006 * still;
 		avatar.figure.rotation.y = pelvisTwist;
 		avatar.figure.rotation.z = clamp(-turnRate * speed * 0.05, -0.12, 0.12) + sway;
+		// the hip on the swinging side drops a little
+		const list = 0.05 * amount * Math.sin(phase - 0.35);
+		avatar.pelvis.rotation.z = list + 0.05 * w;
 		avatar.torso.scale.set(1 + breath * 0.007, 1 + breath * 0.009, 1 + breath * 0.012);
 		const walkPitch =
 			// upright: only a hint of lean, so he does not walk bent at the hip
 			0.01 * amount + clamp(accel * 0.02, -0.02, 0.03) + 0.006 * amount * Math.cos(2 * phase - 0.6);
 		const walkRoll = -0.018 * amount * Math.sin(phase - 0.3) - 0.035 * w;
 		avatar.torso.rotation.x = walkPitch - breath * 0.006 + body.tx;
-		avatar.torso.rotation.z = walkRoll + body.tz;
+		avatar.torso.rotation.z = walkRoll - avatar.pelvis.rotation.z + body.tz;
 		avatar.root.rotation.z = 0;
 
 		// --- arms swing against the leg of the same side, a little behind it;
@@ -765,11 +812,11 @@
 			const idle = time + i * 2.1;
 			const drift = (Math.sin(idle * 0.53) * 0.6 + Math.sin(idle * 0.29 + 1.3) * 0.4) * still;
 			arm.shoulder.rotation.set(
-				r.shoulder.x + amount * (0.24 * swing - 0.05) + drift * 0.03,
+				r.shoulder.x + amount * (0.34 * swing + 0.05) + drift * 0.03,
 				r.shoulder.y,
 				r.shoulder.z + arm.side * (0.05 * amount + 0.012 * breath + 0.01 * drift + 0.02 * Math.max(0, w * arm.side))
 			);
-			arm.elbow.rotation.set(r.elbow.x - amount * (0.18 + 0.3 * fold) + drift * 0.04, r.elbow.y, r.elbow.z);
+			arm.elbow.rotation.set(r.elbow.x - amount * (0.06 + 0.3 * fold) + drift * 0.04, r.elbow.y, r.elbow.z);
 			arm.wrist.rotation.copy(r.wrist);
 		});
 		gestures.apply(avatar, delta);
@@ -810,8 +857,6 @@
 			headYaw.x - torsoYaw.x - counter - pelvisTwist + body.hy,
 			-walkRoll * 0.7 + body.hz
 		);
-		// model rigs: copy the pose onto the model's skeleton
-		avatar.update?.();
 	});
 </script>
 
